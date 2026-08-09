@@ -1,0 +1,3 @@
+import type { RenderPlan, VisoProject } from '../types/project';
+import { validateClip } from './timeline';
+export function createRenderPlan(project:VisoProject,outputPath:string):RenderPlan { const clips=[...project.timeline].sort((a,b)=>a.timelineStart-b.timelineStart).map(c=>{if(!validateClip(c))throw new Error(`Invalid clip: ${c.id}`);const a=project.assets.find(x=>x.id===c.assetId);if(!a||a.missing)throw new Error(`Missing media for clip: ${c.id}`);return{sourcePath:a.originalPath,sourceIn:c.sourceIn,duration:c.duration,hasAudio:Boolean(a.audioCodec)}}); if(!clips.length)throw new Error('Timeline is empty'); return{outputPath,width:project.settings.width,height:project.settings.height,fps:project.settings.fps,clips}; }
