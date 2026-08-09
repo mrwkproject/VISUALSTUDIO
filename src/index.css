@@ -1,2 +1,36 @@
-@tailwind base; @tailwind components; @tailwind utilities;
-*{box-sizing:border-box} body{margin:0;background:#090b10;color:#e8eaf0;font-family:Inter,ui-sans-serif,system-ui,sans-serif;overflow:hidden} button,input,select{font:inherit} button{transition:.15s} button:disabled{opacity:.4;cursor:not-allowed} input[type=range]{accent-color:#7c5cff} ::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:#303642;border-radius:8px}
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #090b10;
+  color: #e8eaf0;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  overflow: hidden;
+}
+button,
+input,
+select {
+  font: inherit;
+}
+button {
+  transition: 0.15s;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+input[type='range'] {
+  accent-color: #7c5cff;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #303642;
+  border-radius: 8px;
+}

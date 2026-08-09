@@ -1,5 +1,33 @@
-import { invoke } from '@tauri-apps/api/core';
-import { convertFileSrc } from '@tauri-apps/api/core';
-import type { ProbeResult, RenderPlan, ToolStatus } from '../types/project';
-export const isTauri=()=>('__TAURI_INTERNALS__' in window);
-export const native={status:():Promise<ToolStatus>=>invoke('detect_tools'),probe:(path:string):Promise<ProbeResult>=>invoke('probe_media',{path}),exists:(path:string):Promise<boolean>=>invoke('path_exists',{path}),render:(plan:RenderPlan):Promise<void>=>invoke('render_timeline',{plan}),cancel:():Promise<void>=>invoke('cancel_render'),previewUrl:(path:string)=>isTauri()?convertFileSrc(path):path};
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type {
+  ProbeResult,
+  RenderPlan,
+  RenderProgress,
+  ToolStatus,
+} from '../types/project';
+
+export const isTauri = () => '__TAURI_INTERNALS__' in window;
+
+export const native = {
+  status: (): Promise<ToolStatus> => invoke('detect_tools'),
+  probe: (path: string): Promise<ProbeResult> =>
+    invoke('probe_media', { path }),
+  exists: (path: string): Promise<boolean> => invoke('path_exists', { path }),
+  authorizeMedia: (path: string): Promise<void> =>
+    invoke('authorize_media', { path }),
+  readProject: (path: string): Promise<string> =>
+    invoke('read_project', { path }),
+  writeProjectAtomic: (path: string, contents: string): Promise<void> =>
+    invoke('write_project_atomic', { path, contents }),
+  render: (plan: RenderPlan): Promise<void> =>
+    invoke('render_timeline', { plan }),
+  cancel: (): Promise<void> => invoke('cancel_render'),
+  onRenderProgress: (
+    callback: (progress: RenderProgress) => void,
+  ): Promise<UnlistenFn> =>
+    listen<RenderProgress>('render-progress', ({ payload }) =>
+      callback(payload),
+    ),
+  previewUrl: (path: string) => (isTauri() ? convertFileSrc(path) : path),
+};

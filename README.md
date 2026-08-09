@@ -1,15 +1,32 @@
 # VISO AI Studio
 
-VISO AI Studio is a local-first desktop video editor foundation built with Tauri 2, React, TypeScript, Zustand, Rust, FFmpeg, and a modular Python engine. V0.1 supports native video import and probing, source preview, a real proportional timeline, move/trim/split/delete operations, undo/redo, versioned `.viso` projects, safe companion autosaves, missing-media detection, and H.264 MP4 export.
+VISO AI Studio is a local-first desktop video editor built with Tauri 2, React, TypeScript, Zustand, Rust, FFmpeg, and a modular Python foundation. V0.1.1 stabilizes the core editor before any V0.2 media-analysis work begins.
+
+## Current capabilities
+
+- Native MP4, MOV, MKV, and WebM import with FFprobe metadata
+- Source and timeline preview
+- One non-destructive video track
+- Move, trim, split, delete, undo, and redo
+- Versioned `.viso` save/open and separate recovery autosaves
+- Missing-media reporting
+- H.264/AAC MP4 export with real FFmpeg progress and cancellation
+- Vertical 1080×1920 and landscape 1920×1080 presets
+
+## V0.1.1 temporal contract
+
+`timelineStart` is authoritative. Clips cannot overlap, but initial and internal gaps are valid. Export reproduces those gaps exactly as black video and silence. Clip duration always equals `sourceOut - sourceIn`, source media remains immutable, and invalid timeline mutations are rejected without changing prior state.
+
+Timeline preview maps time with `sourceIn + (playhead - timelineStart)`, displays black during gaps, and stops at `sourceOut`. Runtime validation rejects malformed or internally inconsistent Version 1 projects before editor state changes.
 
 ## Prerequisites
 
 - Node.js 20+
 - Rust stable and the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/)
 - Python 3.9+
-- FFmpeg and FFprobe available on `PATH` (`brew install ffmpeg` on macOS)
+- FFmpeg and FFprobe on `PATH` (`brew install ffmpeg` on macOS)
 
-The app checks both tools at startup and disables export when unavailable. No cloud service, API key, or network server is used.
+No cloud service, API key, or network server is used.
 
 ## Development
 
@@ -18,30 +35,50 @@ npm install
 npm run tauri dev
 ```
 
-Frontend-only development is available with `npm run dev`, but native import, save, probe, and export require Tauri.
+Frontend-only development is available through `npm run dev`, but native file workflows and rendering require Tauri.
 
-## Validation and builds
+`npm run tauri build` produces the macOS `.app` bundle. DMG signing/notarization and installer packaging remain a release-engineering task.
+
+## Validation
 
 ```sh
 npm test
+npm run lint
+npm run format:check
 npm run build
-npm run tauri build
+
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo check --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+
 cd engine && python3 -m pytest
-PYTHONPATH=engine python3 -m viso_engine probe /path/to/video.mp4
 ```
 
-## Project safety and autosave
+The Rust suite includes a small FFmpeg integration test. It generates temporary synthetic media and verifies that a 2-second clip, 2-second gap, and 2-second clip produce approximately 6 seconds. It skips only when FFmpeg is unavailable.
 
-Source media is only referenced and read. Editing changes project JSON, never the source. After a project has been manually saved, dirty state is written every 30 seconds to a sibling `name.autosave.viso`; the manual `.viso` file is not overwritten. Opening the autosave explicitly recovers it.
+## Persistence safety
 
-## V0.1 limitations
+Source media is referenced and read, never modified or embedded. Project writes use a sibling temporary file, flush it, and rename it into place. Dirty saved projects autosave every 30 seconds to `name.autosave.viso`; autosave never replaces the manual `.viso` file.
 
-- One video track; source audio is concatenated to AAC, with silence inserted for clips that have no audio stream.
-- Clip movement uses simple drag positioning and permits gaps/overlaps; V0.1 export orders clips and concatenates them without rendering gaps.
-- Trimming uses precise inspector fields rather than edge handles.
-- FFmpeg progress is represented as running/success/failure; granular percentage parsing is reserved for the next render-worker iteration.
-- No thumbnail extraction, waveform, relink UI, transitions, proxy media, GPU selection, or AI functions yet.
-- Playback codec support depends on the operating-system webview.
+## Keyboard controls
+
+- Space: play/pause timeline preview
+- Left/Right: seek 0.1 seconds
+- Delete/Backspace: delete selected clip
+- Cmd/Ctrl+Z: undo
+- Cmd/Ctrl+Shift+Z: redo
+- Cmd/Ctrl+S: save
+
+Shortcuts are disabled while typing in editable controls.
+
+## Remaining V0.1.1 limitations
+
+- One video track; no overlap, transition, or ripple editing
+- Inspector-based trimming instead of timeline edge handles
+- No relink UI; missing media is detected and preserved
+- Playback codecs depend on the operating-system webview
+- Dynamic asset-protocol access is granted only to imported or reopened referenced media. Tauri's asset protocol is still required for native local playback.
+- No scene detection, waveform, proxy, transcription, subtitle, or AI features
 
 See [architecture](docs/ARCHITECTURE.md), [project format](docs/PROJECT_FORMAT.md), and [roadmap](docs/ROADMAP.md).
-# VISUALSTUDIO

@@ -1,4 +1,5 @@
 # VISO AI Studio Development Rules
+
 1. Preserve non-destructive editing; never modify source media.
 2. Keep AI separated from the timeline/editor core.
 3. Maintain backward-compatible versioned project formats where possible.
@@ -8,3 +9,5 @@
 7. Run relevant tests after significant modifications.
 8. Update architecture documentation when architectural decisions change.
 9. Prefer maintainable production code over quick demos.
+10. Treat `timelineStart` as authoritative; preserve valid gaps and reject same-track overlap.
+11. Keep FFmpeg diagnostics bounded and consume process output continuously.

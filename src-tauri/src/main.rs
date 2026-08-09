@@ -1,1 +1,3 @@
-fn main() { viso_ai_studio_lib::run() }
+fn main() {
+    viso_ai_studio_lib::run()
+}

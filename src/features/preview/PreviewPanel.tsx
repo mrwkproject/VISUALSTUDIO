@@ -1,2 +1,140 @@
-import { useEffect, useRef, useState } from 'react';import { Play,Pause,RotateCcw,RotateCw } from 'lucide-react';import { useEditorStore } from '../../stores/editorStore';import { native } from '../../services/native';import { formatTime } from '../../utils/time';
-export function PreviewPanel(){const ref=useRef<HTMLVideoElement>(null),[playing,setPlaying]=useState(false);const project=useEditorStore(s=>s.project),assetId=useEditorStore(s=>s.selectedAssetId),clipId=useEditorStore(s=>s.selectedClipId),playhead=useEditorStore(s=>s.playhead),setPlayhead=useEditorStore(s=>s.setPlayhead);const clip=project.timeline.find(c=>c.id===clipId);const asset=project.assets.find(a=>a.id===(clip?.assetId||assetId));useEffect(()=>{if(ref.current&&clip){ref.current.currentTime=clip.sourceIn+Math.max(0,playhead-clip.timelineStart)}},[clipId]);const seek=(delta:number)=>{if(ref.current)ref.current.currentTime=Math.max(0,Math.min(ref.current.duration||0,ref.current.currentTime+delta))};return <section className="flex min-w-0 flex-col bg-[#080a0e]"><div className="flex flex-1 items-center justify-center overflow-hidden p-4">{asset&&!asset.missing?<video ref={ref} key={asset.id} src={native.previewUrl(asset.originalPath)} className="max-h-full max-w-full rounded bg-black shadow-2xl" onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onTimeUpdate={e=>{const t=e.currentTarget.currentTime;if(clip)setPlayhead(clip.timelineStart+Math.max(0,t-clip.sourceIn))}}/>:<div className="text-sm text-slate-600">{asset?.missing?'Source media is missing':'Select media or a timeline clip to preview'}</div>}</div><div className="flex h-12 items-center justify-center gap-4 border-t border-line bg-panel"><button onClick={()=>seek(-5)} title="Back 5 seconds"><RotateCcw size={17}/></button><button onClick={()=>playing?ref.current?.pause():ref.current?.play()} disabled={!asset} className="grid h-8 w-8 place-items-center rounded-full bg-white text-black">{playing?<Pause size={16}/>:<Play size={16} fill="currentColor"/>}</button><button onClick={()=>seek(5)} title="Forward 5 seconds"><RotateCw size={17}/></button><span className="w-28 text-xs tabular-nums text-slate-400">{formatTime(ref.current?.currentTime||0)} / {formatTime(asset?.duration||0)}</span></div></section>}
+import { Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { PLAYBACK_TOGGLE_EVENT } from '../../hooks/useKeyboardShortcuts';
+import { native } from '../../services/native';
+import { getClipAtTime, TIME_EPSILON } from '../../services/timeline';
+import { useEditorStore } from '../../stores/editorStore';
+import { formatTime } from '../../utils/time';
+
+const SEEK_TOLERANCE = 0.04;
+
+export function PreviewPanel() {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const syncingRef = useRef(false);
+  const [playing, setPlaying] = useState(false);
+  const project = useEditorStore((state) => state.project);
+  const assetId = useEditorStore((state) => state.selectedAssetId);
+  const clipId = useEditorStore((state) => state.selectedClipId);
+  const playhead = useEditorStore((state) => state.playhead);
+  const setPlayhead = useEditorStore((state) => state.setPlayhead);
+
+  const timelineMode = clipId !== null;
+  const clipAtPlayhead = timelineMode
+    ? getClipAtTime(project.timeline, playhead)
+    : undefined;
+  const asset = project.assets.find(
+    ({ id }) =>
+      id === (clipAtPlayhead?.assetId ?? (!timelineMode ? assetId : null)),
+  );
+  const sourceTime = clipAtPlayhead
+    ? clipAtPlayhead.sourceIn + (playhead - clipAtPlayhead.timelineStart)
+    : 0;
+
+  const togglePlayback = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || !clipAtPlayhead) return;
+    if (video.paused) void video.play();
+    else video.pause();
+  }, [clipAtPlayhead]);
+
+  useEffect(() => {
+    window.addEventListener(PLAYBACK_TOGGLE_EVENT, togglePlayback);
+    return () =>
+      window.removeEventListener(PLAYBACK_TOGGLE_EVENT, togglePlayback);
+  }, [togglePlayback]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !clipAtPlayhead) return;
+    if (Math.abs(video.currentTime - sourceTime) > SEEK_TOLERANCE) {
+      syncingRef.current = true;
+      video.currentTime = sourceTime;
+    }
+  }, [clipAtPlayhead, playhead, sourceTime]);
+
+  useEffect(() => {
+    if (!clipAtPlayhead) {
+      videoRef.current?.pause();
+      setPlaying(false);
+    }
+  }, [clipAtPlayhead]);
+
+  const seek = (delta: number) => setPlayhead(playhead + delta);
+
+  return (
+    <section className="flex min-w-0 flex-col bg-[#080a0e]">
+      <div className="flex flex-1 items-center justify-center overflow-hidden p-4">
+        {asset && !asset.missing && clipAtPlayhead ? (
+          <video
+            ref={videoRef}
+            key={asset.id}
+            src={native.previewUrl(asset.originalPath)}
+            className="max-h-full max-w-full rounded bg-black shadow-2xl"
+            onLoadedMetadata={(event) => {
+              event.currentTarget.currentTime = sourceTime;
+            }}
+            onSeeked={() => {
+              syncingRef.current = false;
+            }}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onTimeUpdate={(event) => {
+              if (syncingRef.current || !clipAtPlayhead) return;
+              const source = event.currentTarget.currentTime;
+              if (source >= clipAtPlayhead.sourceOut - TIME_EPSILON) {
+                event.currentTarget.pause();
+                event.currentTarget.currentTime = clipAtPlayhead.sourceOut;
+                setPlayhead(
+                  clipAtPlayhead.timelineStart + clipAtPlayhead.duration,
+                );
+                return;
+              }
+              setPlayhead(
+                clipAtPlayhead.timelineStart +
+                  (source - clipAtPlayhead.sourceIn),
+              );
+            }}
+          />
+        ) : asset && !asset.missing && !timelineMode ? (
+          <video
+            ref={videoRef}
+            key={asset.id}
+            src={native.previewUrl(asset.originalPath)}
+            controls
+            className="max-h-full max-w-full rounded bg-black shadow-2xl"
+          />
+        ) : (
+          <div className="grid h-full w-full place-items-center bg-black text-sm text-slate-600">
+            {timelineMode
+              ? 'Timeline gap'
+              : asset?.missing
+                ? 'Source media is missing'
+                : 'Select media or a timeline clip to preview'}
+          </div>
+        )}
+      </div>
+      <div className="flex h-12 items-center justify-center gap-4 border-t border-line bg-panel">
+        <button onClick={() => seek(-5)} title="Back 5 seconds">
+          <RotateCcw size={17} />
+        </button>
+        <button
+          onClick={togglePlayback}
+          disabled={!clipAtPlayhead}
+          className="grid h-8 w-8 place-items-center rounded-full bg-white text-black"
+        >
+          {playing ? (
+            <Pause size={16} />
+          ) : (
+            <Play size={16} fill="currentColor" />
+          )}
+        </button>
+        <button onClick={() => seek(5)} title="Forward 5 seconds">
+          <RotateCw size={17} />
+        </button>
+        <span className="w-28 text-xs tabular-nums text-slate-400">
+          {formatTime(playhead)} / {formatTime(clipAtPlayhead?.duration ?? 0)}
+        </span>
+      </div>
+    </section>
+  );
+}

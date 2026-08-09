@@ -1,6 +1,20 @@
-# `.viso` Project Format (Version 1)
-Projects are UTF-8 JSON and contain `version`, identity/timestamps, output `settings`, `assets`, `tracks`, and `timeline`. Media is never embedded.
+# `.viso` Project Format — Version 1
 
-An asset records `id`, `originalPath`, `filename`, duration, dimensions, FPS, video/audio codec, file size, and import time. A clip records `id`, `assetId`, `sourceIn`, `sourceOut`, `timelineStart`, derived `duration`, and `trackId`. Times are floating-point seconds. For valid clips, `duration = sourceOut - sourceIn`, ranges are positive, and timeline start is non-negative.
+V0.1.1 remains backward-compatible with valid V0.1 Version 1 files. Projects are UTF-8 JSON containing identity/timestamps, output settings, assets, tracks, and timeline clips. Media is referenced by path and never embedded.
 
-Unknown future fields should be preserved when practical. Schema migrations must explicitly convert older supported versions.
+## Runtime invariants
+
+- `version` is exactly `1`.
+- Project IDs, names, paths, filenames, track IDs, clip IDs, and codecs are non-empty strings.
+- Timestamps parse as valid dates.
+- Width, height, FPS, and asset duration are positive finite numbers.
+- File size is finite and non-negative.
+- Every clip references an existing asset and track.
+- `sourceIn`, `sourceOut`, `timelineStart`, and `duration` are finite.
+- `sourceIn >= 0`, `sourceOut > sourceIn`, and `timelineStart >= 0`.
+- `duration = sourceOut - sourceIn` within a small epsilon.
+- `sourceOut` does not exceed source asset duration.
+- V0.1.1 contains exactly one video track and clips on that track do not overlap.
+- Initial and internal gaps are valid and preserved during export.
+
+Malformed projects are rejected as a whole before any editor state mutation. The optional runtime-only `missing` asset flag may be restored after path checks and does not embed media.

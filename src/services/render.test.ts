@@ -1,2 +1,74 @@
-import {describe,expect,it} from 'vitest';import {createProject} from './project';import {createRenderPlan} from './render';
-describe('render plan',()=>{it('orders clips and resolves assets',()=>{const p=createProject();p.assets=[{id:'a',originalPath:'/x.mp4',filename:'x.mp4',duration:10,width:100,height:100,fps:30,codec:'h264',audioCodec:null,fileSize:1,importedAt:''}];p.timeline=[{id:'2',assetId:'a',sourceIn:2,sourceOut:4,timelineStart:5,duration:2,trackId:'video-1'},{id:'1',assetId:'a',sourceIn:0,sourceOut:2,timelineStart:0,duration:2,trackId:'video-1'}];expect(createRenderPlan(p,'/out.mp4').clips.map(c=>c.sourceIn)).toEqual([0,2])});it('rejects empty timelines',()=>expect(()=>createRenderPlan(createProject(),'/x')).toThrow())});
+import { describe, expect, it } from 'vitest';
+import type { MediaAsset, TimelineClip } from '../types/project';
+import { createProject } from './project';
+import { createRenderPlan } from './render';
+
+const media: MediaAsset = {
+  id: 'asset',
+  originalPath: '/source.mp4',
+  filename: 'source.mp4',
+  duration: 20,
+  width: 100,
+  height: 100,
+  fps: 30,
+  codec: 'h264',
+  audioCodec: null,
+  fileSize: 1,
+  importedAt: '2026-01-01T00:00:00.000Z',
+};
+const clip = (id: string, timelineStart: number): TimelineClip => ({
+  id,
+  assetId: media.id,
+  sourceIn: 0,
+  sourceOut: 2,
+  timelineStart,
+  duration: 2,
+  trackId: 'video-1',
+});
+const withTimeline = (timeline: TimelineClip[]) => {
+  const project = createProject();
+  project.assets = [media];
+  project.timeline = timeline;
+  return project;
+};
+
+describe('render plan', () => {
+  it('creates media-only segments when no gap exists', () => {
+    const plan = createRenderPlan(
+      withTimeline([clip('a', 0), clip('b', 2)]),
+      '/out',
+    );
+    expect(plan.duration).toBe(4);
+    expect(plan.segments.map(({ kind }) => kind)).toEqual(['media', 'media']);
+  });
+
+  it('preserves an internal gap', () => {
+    const plan = createRenderPlan(
+      withTimeline([clip('a', 0), clip('b', 4)]),
+      '/out',
+    );
+    expect(plan.segments.map(({ kind, duration }) => [kind, duration])).toEqual(
+      [
+        ['media', 2],
+        ['gap', 2],
+        ['media', 2],
+      ],
+    );
+    expect(plan.duration).toBe(6);
+  });
+
+  it('preserves an initial gap', () => {
+    const plan = createRenderPlan(withTimeline([clip('a', 3)]), '/out');
+    expect(plan.segments[0]).toMatchObject({ kind: 'gap', duration: 3 });
+    expect(plan.duration).toBe(5);
+  });
+
+  it('rejects overlap and missing media', () => {
+    expect(() =>
+      createRenderPlan(withTimeline([clip('a', 0), clip('b', 1)]), '/out'),
+    ).toThrow(/overlap/);
+    const missing = withTimeline([clip('a', 0)]);
+    missing.assets[0].missing = true;
+    expect(() => createRenderPlan(missing, '/out')).toThrow(/Missing media/);
+  });
+});

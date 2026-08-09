@@ -1,20 +1,25 @@
-use serde::{Deserialize, Serialize};
-use std::{path::Path, process::{Child, Command, Stdio}, sync::Mutex, thread, time::Duration};
-use tauri::State;
+mod commands;
+mod media;
+mod process;
+mod render;
 
-#[derive(Serialize)] #[serde(rename_all="camelCase")]
-struct ToolStatus { ffmpeg: bool, ffprobe: bool, ffmpeg_path: Option<String>, ffprobe_path: Option<String> }
-#[derive(Serialize)] #[serde(rename_all="camelCase")]
-struct ProbeResult { duration:f64,width:u64,height:u64,fps:f64,codec:String,audio_codec:Option<String>,file_size:u64 }
-#[derive(Deserialize)] #[serde(rename_all="camelCase")]
-struct RenderClip { source_path:String,source_in:f64,duration:f64,has_audio:bool }
-#[derive(Deserialize)] #[serde(rename_all="camelCase")]
-struct RenderPlan { output_path:String,width:u32,height:u32,fps:f64,clips:Vec<RenderClip> }
-struct RenderProcess(Mutex<Option<Child>>);
-fn available(name:&str)->bool { Command::new(name).arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s|s.success()).unwrap_or(false) }
-#[tauri::command] fn detect_tools()->ToolStatus { ToolStatus{ffmpeg:available("ffmpeg"),ffprobe:available("ffprobe"),ffmpeg_path:Some("ffmpeg".into()),ffprobe_path:Some("ffprobe".into())} }
-#[tauri::command] fn path_exists(path:String)->bool { Path::new(&path).is_file() }
-#[tauri::command] fn probe_media(path:String)->Result<ProbeResult,String>{if !Path::new(&path).is_file(){return Err("Media file does not exist".into())}let out=Command::new("ffprobe").args(["-v","error","-show_entries","format=duration,size:stream=codec_type,codec_name,width,height,r_frame_rate","-of","json","--",&path]).output().map_err(|_|"FFprobe is not installed or not available in PATH")?;if !out.status.success(){return Err(format!("Unable to read media: {}",String::from_utf8_lossy(&out.stderr)))}let v:serde_json::Value=serde_json::from_slice(&out.stdout).map_err(|e|e.to_string())?;let streams=v["streams"].as_array().ok_or("FFprobe returned no streams")?;let video=streams.iter().find(|s|s["codec_type"]=="video").ok_or("No video stream found")?;let rate=video["r_frame_rate"].as_str().unwrap_or("0/1").split('/').filter_map(|n|n.parse::<f64>().ok()).collect::<Vec<_>>();Ok(ProbeResult{duration:v["format"]["duration"].as_str().unwrap_or("0").parse().unwrap_or(0.0),width:video["width"].as_u64().unwrap_or(0),height:video["height"].as_u64().unwrap_or(0),fps:if rate.len()==2&&rate[1]!=0.0{rate[0]/rate[1]}else{0.0},codec:video["codec_name"].as_str().unwrap_or("unknown").into(),audio_codec:streams.iter().find(|s|s["codec_type"]=="audio").and_then(|s|s["codec_name"].as_str()).map(Into::into),file_size:v["format"]["size"].as_str().unwrap_or("0").parse().unwrap_or(0)})}
-#[tauri::command] fn render_timeline(plan:RenderPlan,state:State<RenderProcess>)->Result<(),String>{if plan.clips.is_empty(){return Err("Timeline is empty".into())}for c in &plan.clips{if !Path::new(&c.source_path).is_file()||c.source_in<0.0||c.duration<=0.0{return Err("Render plan contains invalid or missing media".into())}}let mut args:Vec<String>=vec!["-y".into()];for c in &plan.clips{args.extend(["-ss".into(),c.source_in.to_string(),"-t".into(),c.duration.to_string(),"-i".into(),c.source_path.clone()])}let mut filters=String::new();for (i,c) in plan.clips.iter().enumerate(){filters.push_str(&format!("[{i}:v]scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,fps={},setpts=PTS-STARTPTS[v{i}];",plan.width,plan.height,plan.width,plan.height,plan.fps));if c.has_audio{filters.push_str(&format!("[{i}:a]aresample=48000,asetpts=PTS-STARTPTS[a{i}];"))}else{filters.push_str(&format!("anullsrc=r=48000:cl=stereo,atrim=duration={},asetpts=PTS-STARTPTS[a{i}];",c.duration))}}for i in 0..plan.clips.len(){filters.push_str(&format!("[v{i}][a{i}]"));}filters.push_str(&format!("concat=n={}:v=1:a=1[outv][outa]",plan.clips.len()));args.extend(["-filter_complex".into(),filters,"-map".into(),"[outv]".into(),"-map".into(),"[outa]".into(),"-c:v".into(),"libx264".into(),"-c:a".into(),"aac".into(),"-pix_fmt".into(),"yuv420p".into(),"-r".into(),plan.fps.to_string(),"-movflags".into(),"+faststart".into(),plan.output_path]);let child=Command::new("ffmpeg").args(&args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|_|"FFmpeg is not installed or not available in PATH")?;*state.0.lock().map_err(|_|"Render state unavailable")?=Some(child);loop{let status={let mut guard=state.0.lock().map_err(|_|"Render state unavailable")?;match guard.as_mut(){Some(child)=>child.try_wait().map_err(|e|e.to_string())?,None=>return Err("Export cancelled".into())}};if let Some(status)=status{let mut guard=state.0.lock().map_err(|_|"Render state unavailable")?;guard.take();return if status.success(){Ok(())}else{Err("FFmpeg render failed; inspect the application log for codec details".into())}}thread::sleep(Duration::from_millis(100))} }
-#[tauri::command] fn cancel_render(state:State<RenderProcess>)->Result<(),String>{let mut guard=state.0.lock().map_err(|_|"Render state unavailable")?;if let Some(child)=guard.as_mut(){child.kill().map_err(|e|e.to_string())?}guard.take();Ok(())}
-#[cfg_attr(mobile, tauri::mobile_entry_point)] pub fn run(){tauri::Builder::default().manage(RenderProcess(Mutex::new(None))).plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_fs::init()).plugin(tauri_plugin_opener::init()).invoke_handler(tauri::generate_handler![detect_tools,path_exists,probe_media,render_timeline,cancel_render]).run(tauri::generate_context!()).expect("error while running VISO")}
+use process::RenderProcessState;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(RenderProcessState::default())
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            commands::detect_tools,
+            commands::path_exists,
+            commands::probe_media,
+            commands::authorize_media,
+            commands::read_project,
+            commands::write_project_atomic,
+            commands::render_timeline,
+            commands::cancel_render,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running VISO");
+}
