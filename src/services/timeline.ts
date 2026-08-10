@@ -197,6 +197,29 @@ export function addClip(
   };
 }
 
+export function addSourceRangeToTimeline(
+  project: VisoProject,
+  assetId: string,
+  sourceIn: number,
+  sourceOut: number,
+  trackId = 'video-1',
+): TimelineClip {
+  const asset = project.assets.find(({ id }) => id === assetId);
+  if (!asset) throw new Error('Media asset not found');
+  const clip: TimelineClip = {
+    id: createId(),
+    assetId,
+    sourceIn,
+    sourceOut,
+    timelineStart: projectDuration(project.timeline),
+    duration: sourceOut - sourceIn,
+    trackId,
+  };
+  const validation = validateTimeline([...project.timeline, clip], project);
+  if (!validation.valid) throw new Error(validation.errors[0]);
+  return clip;
+}
+
 function validateMutation(
   project: VisoProject,
   timeline: TimelineClip[],

@@ -6,6 +6,7 @@ import {
   moveClip,
   splitClip,
   trimClip,
+  addSourceRangeToTimeline,
 } from '../services/timeline';
 import type { MediaAsset, VisoProject } from '../types/project';
 import { resolveAssetIdentity } from '../services/media';
@@ -18,6 +19,7 @@ interface EditorState {
   selectedAssetId: string | null;
   selectedClipId: string | null;
   playhead: number;
+  sourcePreviewTime: number;
   zoom: number;
   past: Snapshot[];
   future: Snapshot[];
@@ -29,9 +31,15 @@ interface EditorState {
   selectAsset: (id: string | null) => void;
   selectClip: (id: string | null) => void;
   setPlayhead: (time: number) => void;
+  setSourcePreviewTime: (time: number) => void;
   setZoom: (zoom: number) => void;
   addAsset: (asset: MediaAsset) => string;
   addToTimeline: (assetId: string) => void;
+  addRangeToTimeline: (
+    assetId: string,
+    sourceIn: number,
+    sourceOut: number,
+  ) => void;
   move: (clipId: string, start: number) => void;
   trim: (clipId: string, sourceIn: number, sourceOut: number) => void;
   split: (clipId: string, at: number) => void;
@@ -60,6 +68,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   selectedAssetId: null,
   selectedClipId: null,
   playhead: 0,
+  sourcePreviewTime: 0,
   zoom: 12,
   past: [],
   future: [],
@@ -75,6 +84,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selectedClipId: null,
       selectedAssetId: null,
       playhead: 0,
+      sourcePreviewTime: 0,
       error: null,
     }),
   setProjectPath: (projectPath) => set({ projectPath, dirty: false }),
@@ -84,6 +94,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   selectClip: (selectedClipId) => set({ selectedClipId }),
   setPlayhead: (playhead) =>
     set({ playhead: Number.isFinite(playhead) ? Math.max(0, playhead) : 0 }),
+  setSourcePreviewTime: (sourcePreviewTime) =>
+    set({
+      sourcePreviewTime: Number.isFinite(sourcePreviewTime)
+        ? Math.max(0, sourcePreviewTime)
+        : 0,
+    }),
   setZoom: (zoom) => set({ zoom: Math.min(60, Math.max(4, zoom)) }),
   addAsset: (asset) => {
     const state = get();
@@ -102,6 +118,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((state) => {
       try {
         const clip = addClip(state.project, assetId, 'video-1');
+        return {
+          ...committed(state, {
+            ...state.project,
+            timeline: [...state.project.timeline, clip],
+          }),
+          selectedClipId: clip.id,
+        };
+      } catch (error) {
+        return { error: message(error) };
+      }
+    }),
+  addRangeToTimeline: (assetId, sourceIn, sourceOut) =>
+    set((state) => {
+      try {
+        const clip = addSourceRangeToTimeline(
+          state.project,
+          assetId,
+          sourceIn,
+          sourceOut,
+        );
         return {
           ...committed(state, {
             ...state.project,

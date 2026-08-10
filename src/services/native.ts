@@ -5,6 +5,9 @@ import type {
   RenderPlan,
   RenderProgress,
   ToolStatus,
+  AnalysisJob,
+  AnalysisRequest,
+  AnalysisSnapshot,
 } from '../types/project';
 
 export const isTauri = () => '__TAURI_INTERNALS__' in window;
@@ -30,4 +33,16 @@ export const native = {
       callback(payload),
     ),
   previewUrl: (path: string) => (isTauri() ? convertFileSrc(path) : path),
+  enqueueAnalysis: (request: AnalysisRequest): Promise<AnalysisJob[]> =>
+    invoke('enqueue_analysis', { request }),
+  enqueueProxy: (request: AnalysisRequest): Promise<AnalysisJob> =>
+    invoke('enqueue_proxy', { request }),
+  cancelAnalysisJob: (jobId: string): Promise<void> =>
+    invoke('cancel_analysis_job', { jobId }),
+  analysisSnapshot: (sourcePath: string): Promise<AnalysisSnapshot> =>
+    invoke('analysis_snapshot', { sourcePath }),
+  clearAnalysisCache: (sourcePath: string): Promise<void> =>
+    invoke('clear_analysis_cache', { sourcePath }),
+  onAnalysisJob: (callback: (job: AnalysisJob) => void): Promise<UnlistenFn> =>
+    listen<AnalysisJob>('analysis-job', ({ payload }) => callback(payload)),
 };

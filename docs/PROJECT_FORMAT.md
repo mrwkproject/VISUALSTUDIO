@@ -18,3 +18,5 @@ V0.1.1 remains backward-compatible with valid V0.1 Version 1 files. Projects are
 - Initial and internal gaps are valid and preserved during export.
 
 Malformed projects are rejected as a whole before any editor state mutation. The optional runtime-only `missing` asset flag may be restored after path checks and does not embed media.
+
+V0.2 does not add required project fields and remains Version 1 compatible. Fingerprints, jobs, scenes, waveforms, thumbnails, and proxies live outside `.viso` in the disposable analysis cache. Removing that cache leaves the project valid and export continues to require original media.

@@ -5,6 +5,8 @@ import { native } from '../../services/native';
 import { getClipAtTime, TIME_EPSILON } from '../../services/timeline';
 import { useEditorStore } from '../../stores/editorStore';
 import { formatTime } from '../../utils/time';
+import { useAnalysisStore } from '../../stores/analysisStore';
+import { selectPreviewPath } from '../../services/analysis';
 
 const SEEK_TOLERANCE = 0.04;
 
@@ -17,6 +19,9 @@ export function PreviewPanel() {
   const clipId = useEditorStore((state) => state.selectedClipId);
   const playhead = useEditorStore((state) => state.playhead);
   const setPlayhead = useEditorStore((state) => state.setPlayhead);
+  const sourcePreviewTime = useEditorStore((state) => state.sourcePreviewTime);
+  const snapshots = useAnalysisStore((state) => state.snapshots);
+  const proxyMode = useAnalysisStore((state) => state.proxyMode);
 
   const timelineMode = clipId !== null;
   const clipAtPlayhead = timelineMode
@@ -29,6 +34,13 @@ export function PreviewPanel() {
   const sourceTime = clipAtPlayhead
     ? clipAtPlayhead.sourceIn + (playhead - clipAtPlayhead.timelineStart)
     : 0;
+  const playbackPath = asset
+    ? selectPreviewPath(
+        asset.originalPath,
+        snapshots[asset.id]?.proxyPath,
+        proxyMode,
+      )
+    : '';
 
   const togglePlayback = useCallback(() => {
     const video = videoRef.current;
@@ -59,6 +71,12 @@ export function PreviewPanel() {
     }
   }, [clipAtPlayhead]);
 
+  useEffect(() => {
+    if (!timelineMode && videoRef.current) {
+      videoRef.current.currentTime = sourcePreviewTime;
+    }
+  }, [sourcePreviewTime, timelineMode]);
+
   const seek = (delta: number) => setPlayhead(playhead + delta);
 
   return (
@@ -68,7 +86,7 @@ export function PreviewPanel() {
           <video
             ref={videoRef}
             key={asset.id}
-            src={native.previewUrl(asset.originalPath)}
+            src={native.previewUrl(playbackPath)}
             className="max-h-full max-w-full rounded bg-black shadow-2xl"
             onLoadedMetadata={(event) => {
               event.currentTarget.currentTime = sourceTime;
@@ -99,9 +117,12 @@ export function PreviewPanel() {
           <video
             ref={videoRef}
             key={asset.id}
-            src={native.previewUrl(asset.originalPath)}
+            src={native.previewUrl(playbackPath)}
             controls
             className="max-h-full max-w-full rounded bg-black shadow-2xl"
+            onLoadedMetadata={(event) => {
+              event.currentTarget.currentTime = sourcePreviewTime;
+            }}
           />
         ) : (
           <div className="grid h-full w-full place-items-center bg-black text-sm text-slate-600">

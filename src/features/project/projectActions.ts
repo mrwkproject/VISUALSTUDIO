@@ -2,6 +2,8 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { native } from '../../services/native';
 import { deserializeProject, serializeProject } from '../../services/project';
 import { useEditorStore } from '../../stores/editorStore';
+import { analysisRequest } from '../../services/analysis';
+import { useAnalysisStore } from '../../stores/analysisStore';
 
 const filters = [{ name: 'VISO Project', extensions: ['viso'] }];
 
@@ -28,6 +30,13 @@ export async function openProject(): Promise<void> {
     }),
   );
   useEditorStore.getState().setProject(project, path);
+  for (const asset of project.assets) {
+    if (!asset.missing) {
+      void native
+        .enqueueAnalysis(analysisRequest(asset))
+        .then(() => useAnalysisStore.getState().refresh(asset.id));
+    }
+  }
 }
 
 export async function autosave(): Promise<void> {

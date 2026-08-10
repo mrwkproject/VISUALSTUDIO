@@ -12,6 +12,7 @@ import {
   trimClip,
   validateClip,
   validateTimeline,
+  addSourceRangeToTimeline,
 } from './timeline';
 
 const asset: MediaAsset = {
@@ -86,6 +87,17 @@ describe('timeline validation', () => {
 });
 
 describe('timeline mutations', () => {
+  it('adds a scene source range using the original asset', () => {
+    const value = project([clip('a', 0)]);
+    const scene = addSourceRangeToTimeline(value, asset.id, 12, 18);
+    expect(scene).toMatchObject({
+      assetId: asset.id,
+      sourceIn: 12,
+      sourceOut: 18,
+      timelineStart: 5,
+      duration: 6,
+    });
+  });
   it('splits without changing the source mapping', () => {
     const original = clip('original', 5, 10, 30);
     const [left, right] = splitClip(project([original]), original.id, 12);

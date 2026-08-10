@@ -1,9 +1,10 @@
 # Roadmap
 
-- **V0.1 — Core Editor Foundation:** import, preview, timeline editing, projects, and MP4 export.
-- **V0.1.1 — Stabilization and Temporal Correctness:** strict timeline/project validation, exact gap rendering, preview synchronization, robust FFmpeg supervision, progress, and security hardening.
-- **V0.2 — Scene Detection, Thumbnail, Waveform, Proxy System**
-- **V0.3:** Whisper transcription and subtitles.
+- **V0.1 — Core Editor Foundation**
+- **V0.1.1 — Temporal Stabilization**
+- **V0.1.1a — Asset Identity / Cancellation Hotfix**
+- **V0.2 — Media Intelligence Foundation:** thumbnail, scene detection, waveform, proxy, background jobs, persistent cache.
+- **V0.3 — Whisper Transcription + Subtitle Engine**
 - **V0.4:** AI clip selection.
 - **V0.5:** visual understanding and semantic footage search.
 - **V0.6:** prompt-based editing.

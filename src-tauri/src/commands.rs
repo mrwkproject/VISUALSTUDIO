@@ -1,4 +1,8 @@
-use crate::{media, process, render::RenderPlan};
+use crate::{
+    jobs::{AnalysisRequest, AnalysisSnapshot, JobManager, JobStatus},
+    media, process,
+    render::RenderPlan,
+};
 use serde::Serialize;
 use std::{
     fs,
@@ -133,4 +137,58 @@ pub async fn cancel_render(state: State<'_, process::RenderProcessState>) -> Res
     tauri::async_runtime::spawn_blocking(move || state_handle.cancel_and_wait())
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn enqueue_analysis(
+    state: State<'_, JobManager>,
+    request: AnalysisRequest,
+) -> Result<Vec<JobStatus>, String> {
+    state.enqueue_pipeline(request)
+}
+
+#[tauri::command]
+pub fn enqueue_proxy(
+    state: State<'_, JobManager>,
+    request: AnalysisRequest,
+) -> Result<JobStatus, String> {
+    state.enqueue_proxy(request)
+}
+
+#[tauri::command]
+pub fn cancel_analysis_job(state: State<'_, JobManager>, job_id: String) -> Result<(), String> {
+    state.cancel(&job_id)
+}
+
+#[tauri::command]
+pub fn analysis_snapshot(
+    app: AppHandle,
+    state: State<'_, JobManager>,
+    source_path: String,
+) -> Result<AnalysisSnapshot, String> {
+    let snapshot = state.snapshot(&source_path)?;
+    for path in snapshot
+        .poster_path
+        .iter()
+        .chain(snapshot.proxy_path.iter())
+        .chain(
+            snapshot
+                .scenes
+                .iter()
+                .filter_map(|scene| scene.thumbnail_path.as_ref()),
+        )
+    {
+        app.asset_protocol_scope()
+            .allow_file(path)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn clear_analysis_cache(
+    state: State<'_, JobManager>,
+    source_path: String,
+) -> Result<(), String> {
+    state.clear(&source_path)
 }

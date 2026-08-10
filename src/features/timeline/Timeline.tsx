@@ -3,6 +3,9 @@ import { Scissors, Trash2, ZoomIn, ZoomOut, Undo2, Redo2 } from 'lucide-react';
 import { useEditorStore } from '../../stores/editorStore';
 import { getClipAtTime } from '../../services/timeline';
 import { formatTime } from '../../utils/time';
+import { useAnalysisStore } from '../../stores/analysisStore';
+import { sliceWaveform } from '../../services/analysis';
+import { WaveformCanvas } from './WaveformCanvas';
 export function Timeline() {
   const box = useRef<HTMLDivElement>(null),
     project = useEditorStore((s) => s.project),
@@ -20,6 +23,7 @@ export function Timeline() {
     past = useEditorStore((s) => s.past),
     future = useEditorStore((s) => s.future),
     error = useEditorStore((s) => s.setError);
+  const snapshots = useAnalysisStore((state) => state.snapshots);
   const width = Math.max(
     1200,
     Math.max(...project.timeline.map((c) => c.timelineStart + c.duration), 30) *
@@ -104,6 +108,16 @@ export function Timeline() {
           <div className="absolute left-[70px] right-0 top-11 h-16 bg-white/[.02]">
             {project.timeline.map((c) => {
               const a = project.assets.find((x) => x.id === c.assetId);
+              const waveform = a ? snapshots[a.id]?.waveform : undefined;
+              const peaks =
+                a && waveform?.state === 'ready'
+                  ? sliceWaveform(
+                      waveform.peaks,
+                      a.duration,
+                      c.sourceIn,
+                      c.sourceOut,
+                    )
+                  : [];
               return (
                 <button
                   key={c.id}
@@ -147,6 +161,7 @@ export function Timeline() {
                   <div className="truncate font-semibold">
                     {a?.filename || 'Missing'}
                   </div>
+                  {peaks.length > 0 && <WaveformCanvas peaks={peaks} />}
                   <div className="mt-2 truncate text-[9px] opacity-70">
                     {formatTime(c.sourceIn)} – {formatTime(c.sourceOut)}
                   </div>

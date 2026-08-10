@@ -100,3 +100,47 @@ export interface RenderProgress {
   processedSeconds: number;
   totalSeconds: number;
 }
+
+export type AnalysisJobType =
+  'THUMBNAIL' | 'SCENE_DETECTION' | 'SCENE_THUMBNAILS' | 'WAVEFORM' | 'PROXY';
+export type AnalysisJobState =
+  'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+export interface AnalysisJob {
+  id: string;
+  assetId: string;
+  cacheKey: string;
+  jobType: AnalysisJobType;
+  state: AnalysisJobState;
+  progress: number;
+  error: string | null;
+}
+export interface Scene {
+  index: number;
+  start: number;
+  end: number;
+  duration: number;
+  thumbnailPath: string | null;
+}
+export interface WaveformData {
+  state: 'ready' | 'not-applicable';
+  peaks: number[];
+}
+export interface AnalysisSnapshot {
+  cacheKey: string;
+  posterPath: string | null;
+  scenes: Scene[];
+  waveform: WaveformData | null;
+  proxyPath: string | null;
+}
+export interface AnalysisRequest {
+  assetId: string;
+  sourcePath: string;
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  codec: string;
+  hasAudio: boolean;
+  forceProxy: boolean;
+}
+export type ProxyMode = 'AUTO' | 'ORIGINAL' | 'PROXY';

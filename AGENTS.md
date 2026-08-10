@@ -11,3 +11,6 @@
 9. Prefer maintainable production code over quick demos.
 10. Treat `timelineStart` as authoritative; preserve valid gaps and reject same-track overlap.
 11. Keep FFmpeg diagnostics bounded and consume process output continuously.
+12. Treat thumbnails, scenes, waveforms, and proxies as disposable derived data.
+13. Final export always uses original media; proxies are preview-only.
+14. Generated artifacts require temporary output followed by atomic promotion.

@@ -26,3 +26,11 @@ Timeline preview derives the active clip from the playhead. Source time is `sour
 Project JSON is validated recursively and cross-referenced before Zustand changes. Writes use a flushed temporary sibling and rename strategy. Manual and recovery paths remain separate.
 
 The frontend has only open/save dialog permissions. Project reads/writes, existence checks, probing, and export use narrow native commands with explicit paths chosen by the user or referenced by a validated project. Unused filesystem and opener frontend plugins were removed. Asset-protocol scope begins empty and native code dynamically authorizes only successfully imported or reopened existing media. This protocol remains necessary for Tauri webview playback of arbitrary user-selected local files.
+
+## V0.2 media intelligence
+
+`JobManager` owns a conservative native queue and typed job states. React subscribes to `analysis-job` events and never spawns FFmpeg. `AnalysisCache` owns SQLite and safe artifact paths under Tauri's platform application cache directory. Fingerprints make stale derived data unreachable when size or modification time changes.
+
+The analysis queue produces poster JPEGs, deterministic FFmpeg scene metadata and midpoint thumbnails, bounded 100 Hz waveform peaks reduced to at most 2,000 samples, and WebView-compatible H.264/AAC proxies. Outputs are temporary until successful atomic promotion. Independent job failures do not mutate project or editor state.
+
+Preview chooses original/proxy according to user policy while retaining the same second-based mapping. RenderPlan reads only `MediaAsset.originalPath`; cache or proxy deletion cannot change export semantics.

@@ -21,8 +21,12 @@ import { native, isTauri } from './services/native';
 import { useEditorStore } from './stores/editorStore';
 import type { ToolStatus } from './types/project';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { useAnalysisStore } from './stores/analysisStore';
 export default function App() {
   useKeyboardShortcuts();
+  const proxyMode = useAnalysisStore((state) => state.proxyMode);
+  const setProxyMode = useAnalysisStore((state) => state.setProxyMode);
+  const initializeAnalysis = useAnalysisStore((state) => state.initialize);
   const project = useEditorStore((s) => s.project),
     newProject = useEditorStore((s) => s.newProject),
     error = useEditorStore((s) => s.error),
@@ -40,6 +44,11 @@ export default function App() {
     const timer = setInterval(() => autosave().catch(() => {}), 30000);
     return () => clearInterval(timer);
   }, [setError]);
+  useEffect(() => {
+    let dispose: (() => void) | undefined;
+    if (isTauri()) void initializeAnalysis().then((value) => (dispose = value));
+    return () => dispose?.();
+  }, [initializeAnalysis]);
   const run = (fn: () => Promise<void>) =>
     fn().catch((e) => setError(e instanceof Error ? e.message : String(e)));
   return (
@@ -82,6 +91,18 @@ export default function App() {
           Save As
         </button>
         <div className="ml-auto flex items-center gap-2">
+          <select
+            value={proxyMode}
+            onChange={(event) =>
+              setProxyMode(event.target.value as typeof proxyMode)
+            }
+            className="rounded border border-line bg-black/30 px-2 py-1.5 text-xs"
+            title="Preview media source"
+          >
+            <option value="AUTO">Proxy: Auto</option>
+            <option value="ORIGINAL">Proxy: Original</option>
+            <option value="PROXY">Proxy: Proxy</option>
+          </select>
           <select
             value={`${project.settings.width}x${project.settings.height}`}
             onChange={(e) => {

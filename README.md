@@ -1,6 +1,6 @@
 # VISO AI Studio
 
-VISO AI Studio is a local-first desktop video editor built with Tauri 2, React, TypeScript, Zustand, Rust, FFmpeg, and a modular Python foundation. V0.1.1 stabilizes the core editor before any V0.2 media-analysis work begins.
+VISO AI Studio is a local-first desktop video editor built with Tauri 2, React, TypeScript, Zustand, Rust, SQLite, FFmpeg, and a modular Python foundation. V0.2 adds deterministic media intelligence without AI models or cloud services.
 
 ## Current capabilities
 
@@ -11,6 +11,10 @@ VISO AI Studio is a local-first desktop video editor built with Tauri 2, React, 
 - Versioned `.viso` save/open and separate recovery autosaves
 - Missing-media reporting
 - H.264/AAC MP4 export with real FFmpeg progress and cancellation
+- Background poster thumbnails, scene detection and scene thumbnails
+- Bounded normalized audio waveforms mapped to clip source ranges
+- Cache-managed H.264 editing proxies with Auto/Original/Proxy preview modes
+- Persistent fingerprinted SQLite analysis cache
 - Vertical 1080×1920 and landscape 1920×1080 presets
 
 ## V0.1.1 temporal contract
@@ -18,6 +22,12 @@ VISO AI Studio is a local-first desktop video editor built with Tauri 2, React, 
 `timelineStart` is authoritative. Clips cannot overlap, but initial and internal gaps are valid. Export reproduces those gaps exactly as black video and silence. Clip duration always equals `sourceOut - sourceIn`, source media remains immutable, and invalid timeline mutations are rejected without changing prior state.
 
 Timeline preview maps time with `sourceIn + (playhead - timelineStart)`, displays black during gaps, and stops at `sourceOut`. Runtime validation rejects malformed or internally inconsistent Version 1 projects before editor state changes.
+
+## V0.2 derived media
+
+Analysis runs in a conservative native background queue. A metadata fingerprint uses canonical path, size, and modification time; changed sources receive a new unreachable cache key. SQLite stores structured indexes while JPEG thumbnails and MP4 proxies live in the platform application cache directory. All artifacts can be deleted and regenerated.
+
+Proxy eligibility is automatic for 4K, HEVC/H.265, AV1, or footage over 60 FPS, and users can request a proxy manually. Proxies never alter timeline source ranges and final export always resolves the original media path.
 
 ## Prerequisites
 
@@ -72,13 +82,16 @@ Source media is referenced and read, never modified or embedded. Project writes 
 
 Shortcuts are disabled while typing in editable controls.
 
-## Remaining V0.1.1 limitations
+## Remaining V0.2 limitations
 
 - One video track; no overlap, transition, or ripple editing
 - Inspector-based trimming instead of timeline edge handles
 - No relink UI; missing media is detected and preserved
 - Playback codecs depend on the operating-system webview
 - Dynamic asset-protocol access is granted only to imported or reopened referenced media. Tauri's asset protocol is still required for native local playback.
-- No scene detection, waveform, proxy, transcription, subtitle, or AI features
+- Analysis uses one conservative worker; per-job priority and parallel light-job lanes are future improvements
+- Scene sensitivity uses a fixed deterministic FFmpeg threshold
+- No cache size quota or automatic garbage collection yet
+- No transcription, subtitle, semantic, tracking, or AI features
 
-See [architecture](docs/ARCHITECTURE.md), [project format](docs/PROJECT_FORMAT.md), and [roadmap](docs/ROADMAP.md).
+See [architecture](docs/ARCHITECTURE.md), [media analysis](docs/MEDIA_ANALYSIS.md), [cache](docs/CACHE.md), [project format](docs/PROJECT_FORMAT.md), and [roadmap](docs/ROADMAP.md).
