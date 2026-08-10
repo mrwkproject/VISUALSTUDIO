@@ -6,7 +6,14 @@ import { useEditorStore } from '../../stores/editorStore';
 import type { RenderProgress } from '../../types/project';
 import { formatTime } from '../../utils/time';
 
-type ExportStatus = 'idle' | 'rendering' | 'success' | 'error' | 'cancelled';
+type ExportStatus =
+  | 'idle'
+  | 'preparing'
+  | 'rendering'
+  | 'cancelling'
+  | 'cancelled'
+  | 'success'
+  | 'error';
 
 const phaseLabel = (phase: RenderProgress['phase']) =>
   phase[0].toUpperCase() + phase.slice(1);
@@ -19,9 +26,14 @@ export function ExportDialog({ close }: { close: () => void }) {
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    void native.onRenderProgress(setProgress).then((dispose) => {
-      unlisten = dispose;
-    });
+    void native
+      .onRenderProgress((nextProgress) => {
+        setProgress(nextProgress);
+        if (nextProgress.phase === 'rendering') setStatus('rendering');
+      })
+      .then((dispose) => {
+        unlisten = dispose;
+      });
     return () => unlisten?.();
   }, []);
 
@@ -32,7 +44,7 @@ export function ExportDialog({ close }: { close: () => void }) {
         filters: [{ name: 'MP4 Video', extensions: ['mp4'] }],
       });
       if (!path) return;
-      setStatus('rendering');
+      setStatus('preparing');
       setDetail('Preparing render plan…');
       setProgress(null);
       await native.render(createRenderPlan(project, path));
@@ -51,9 +63,16 @@ export function ExportDialog({ close }: { close: () => void }) {
   }
 
   async function cancel() {
-    await native.cancel();
-    setStatus('cancelled');
-    setDetail('Cancelling export…');
+    setStatus('cancelling');
+    setDetail('Cancelling…');
+    try {
+      await native.cancel();
+      setStatus('cancelled');
+      setDetail('Export cancelled');
+    } catch (error) {
+      setStatus('error');
+      setDetail(error instanceof Error ? error.message : String(error));
+    }
   }
 
   const percent = Math.round((progress?.progress ?? 0) * 100);
@@ -67,7 +86,9 @@ export function ExportDialog({ close }: { close: () => void }) {
         </p>
         <div className="my-5 rounded bg-black/30 p-3 text-xs text-slate-300">
           {status === 'idle' ? 'Ready to render the video track.' : detail}
-          {status === 'rendering' && (
+          {(status === 'preparing' ||
+            status === 'rendering' ||
+            status === 'cancelling') && (
             <div className="mt-4">
               <div className="mb-1 flex justify-between">
                 <span>
@@ -92,14 +113,25 @@ export function ExportDialog({ close }: { close: () => void }) {
         </div>
         <div className="flex justify-end gap-2">
           <button
-            onClick={status === 'rendering' ? cancel : close}
+            onClick={
+              status === 'rendering' || status === 'preparing' ? cancel : close
+            }
+            disabled={status === 'cancelling'}
             className="rounded px-4 py-2 text-sm hover:bg-white/10"
           >
-            {status === 'rendering' ? 'Cancel' : 'Close'}
+            {status === 'rendering' || status === 'preparing'
+              ? 'Cancel'
+              : status === 'cancelling'
+                ? 'Cancelling…'
+                : 'Close'}
           </button>
           <button
             onClick={start}
-            disabled={status === 'rendering'}
+            disabled={
+              status === 'rendering' ||
+              status === 'preparing' ||
+              status === 'cancelling'
+            }
             className="rounded bg-accent px-4 py-2 text-sm font-semibold"
           >
             {status === 'success' ? 'Export again' : 'Export'}

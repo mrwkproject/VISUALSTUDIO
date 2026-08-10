@@ -46,6 +46,13 @@ const array = (value: unknown, label: string): unknown[] => {
   return value;
 };
 
+function assertUnique(values: string[], label: string): void {
+  const duplicate = values.find(
+    (value, index) => values.indexOf(value) !== index,
+  );
+  if (duplicate) throw new Error(`Duplicate ${label}: ${duplicate}`);
+}
+
 function parseSettings(value: unknown): ProjectSettings {
   const source = object(value, 'settings');
   return {
@@ -154,6 +161,22 @@ export function deserializeProject(raw: string): VisoProject {
     tracks: array(source.tracks, 'tracks').map(parseTrack),
     timeline: array(source.timeline, 'timeline').map(parseClip),
   };
+  assertUnique(
+    project.assets.map(({ id }) => id),
+    'asset ID',
+  );
+  assertUnique(
+    project.assets.map(({ originalPath }) => originalPath),
+    'media source path',
+  );
+  assertUnique(
+    project.tracks.map(({ id }) => id),
+    'track ID',
+  );
+  assertUnique(
+    project.timeline.map(({ id }) => id),
+    'timeline clip ID',
+  );
   if (project.tracks.filter(({ kind }) => kind === 'video').length !== 1) {
     throw new Error('V0.1.1 projects must contain exactly one video track');
   }

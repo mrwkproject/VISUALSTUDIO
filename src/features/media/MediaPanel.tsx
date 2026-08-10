@@ -29,8 +29,7 @@ export function MediaPanel() {
           ...m,
           importedAt: new Date().toISOString(),
         };
-        add(asset);
-        select(asset.id);
+        select(add(asset));
       }
     } catch (e) {
       error(e instanceof Error ? e.message : String(e));

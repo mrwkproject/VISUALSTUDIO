@@ -8,6 +8,7 @@ import {
   trimClip,
 } from '../services/timeline';
 import type { MediaAsset, VisoProject } from '../types/project';
+import { resolveAssetIdentity } from '../services/media';
 
 type Snapshot = { project: VisoProject };
 
@@ -29,7 +30,7 @@ interface EditorState {
   selectClip: (id: string | null) => void;
   setPlayhead: (time: number) => void;
   setZoom: (zoom: number) => void;
-  addAsset: (asset: MediaAsset) => void;
+  addAsset: (asset: MediaAsset) => string;
   addToTimeline: (assetId: string) => void;
   move: (clipId: string, start: number) => void;
   trim: (clipId: string, sourceIn: number, sourceOut: number) => void;
@@ -84,17 +85,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setPlayhead: (playhead) =>
     set({ playhead: Number.isFinite(playhead) ? Math.max(0, playhead) : 0 }),
   setZoom: (zoom) => set({ zoom: Math.min(60, Math.max(4, zoom)) }),
-  addAsset: (asset) =>
-    set((state) =>
-      state.project.assets.some(
-        (item) => item.originalPath === asset.originalPath,
-      )
-        ? {}
-        : committed(state, {
-            ...state.project,
-            assets: [...state.project.assets, asset],
-          }),
-    ),
+  addAsset: (asset) => {
+    const state = get();
+    const resolved = resolveAssetIdentity(state.project.assets, asset);
+    if (resolved.added) {
+      set(
+        committed(state, {
+          ...state.project,
+          assets: resolved.assets,
+        }),
+      );
+    }
+    return resolved.effectiveAssetId;
+  },
   addToTimeline: (assetId) =>
     set((state) => {
       try {

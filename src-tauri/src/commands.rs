@@ -128,6 +128,9 @@ pub async fn render_timeline(
 }
 
 #[tauri::command]
-pub fn cancel_render(state: State<'_, process::RenderProcessState>) {
-    state.request_cancel();
+pub async fn cancel_render(state: State<'_, process::RenderProcessState>) -> Result<(), String> {
+    let state_handle = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state_handle.cancel_and_wait())
+        .await
+        .map_err(|error| error.to_string())?
 }

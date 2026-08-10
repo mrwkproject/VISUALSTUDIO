@@ -5,7 +5,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Condvar, Mutex,
     },
     thread,
     time::Duration,
@@ -16,7 +16,7 @@ const STDERR_TAIL_LINES: usize = 80;
 
 #[derive(Clone, Default)]
 pub struct RenderProcessState {
-    running: Arc<Mutex<bool>>,
+    running: Arc<(Mutex<bool>, Condvar)>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -24,13 +24,27 @@ impl RenderProcessState {
     pub fn request_cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
+
+    pub fn cancel_and_wait(&self) -> Result<(), String> {
+        self.request_cancel();
+        let (running, condition) = &*self.running;
+        let mut active = running.lock().map_err(|_| "Render state unavailable")?;
+        while *active {
+            active = condition
+                .wait(active)
+                .map_err(|_| "Render state unavailable")?;
+        }
+        Ok(())
+    }
 }
 
 struct RunningGuard<'a>(&'a RenderProcessState);
 impl Drop for RunningGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(mut running) = self.0.running.lock() {
+        let (running, condition) = &*self.0.running;
+        if let Ok(mut running) = running.lock() {
             *running = false;
+            condition.notify_all();
         }
         self.0.cancelled.store(false, Ordering::Release);
     }
@@ -45,6 +59,7 @@ pub fn run_render(
     {
         let mut running = state
             .running
+            .0
             .lock()
             .map_err(|_| "Render state unavailable")?;
         if *running {

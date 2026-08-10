@@ -66,4 +66,31 @@ describe('project format', () => {
       /source duration/,
     );
   });
+
+  it.each([
+    [
+      'asset ID',
+      (project: ReturnType<typeof validProject>) =>
+        project.assets.push({ ...project.assets[0] }),
+    ],
+    [
+      'media source path',
+      (project: ReturnType<typeof validProject>) =>
+        project.assets.push({ ...project.assets[0], id: 'asset-2' }),
+    ],
+    [
+      'track ID',
+      (project: ReturnType<typeof validProject>) =>
+        project.tracks.push({ ...project.tracks[0] }),
+    ],
+    [
+      'timeline clip ID',
+      (project: ReturnType<typeof validProject>) =>
+        project.timeline.push({ ...project.timeline[0], timelineStart: 5 }),
+    ],
+  ])('rejects duplicate %s values', (label, mutate) => {
+    const project = validProject();
+    mutate(project);
+    expect(() => deserializeProject(JSON.stringify(project))).toThrow(label);
+  });
 });
