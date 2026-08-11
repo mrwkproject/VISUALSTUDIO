@@ -3,7 +3,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
@@ -25,6 +25,20 @@ pub struct AnalysisCache {
 }
 
 impl AnalysisCache {
+    fn resolve_relative(&self, relative: &str) -> Result<PathBuf, String> {
+        let value = Path::new(relative);
+        if value.is_absolute()
+            || value.components().any(|component| {
+                matches!(
+                    component,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
+        {
+            return Err("Unsafe artifact path in cache database".into());
+        }
+        Ok(self.root.join(value))
+    }
     pub fn new(app_cache: PathBuf) -> Result<Self, String> {
         let root = app_cache.join("viso");
         fs::create_dir_all(root.join("artifacts")).map_err(|error| error.to_string())?;
@@ -133,7 +147,7 @@ impl AnalysisCache {
         );
         match result {
             Ok(relative) => {
-                let path = self.root.join(relative);
+                let path = self.resolve_relative(&relative)?;
                 Ok(path.is_file().then(|| path.to_string_lossy().into_owned()))
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -192,7 +206,11 @@ impl AnalysisCache {
                 start,
                 end,
                 duration: end - start,
-                thumbnail_path: relative.map(|p| self.root.join(p).to_string_lossy().into_owned()),
+                thumbnail_path: relative
+                    .map(|path| self.resolve_relative(&path))
+                    .transpose()?
+                    .filter(|path| path.is_file())
+                    .map(|path| path.to_string_lossy().into_owned()),
             })
         })
         .collect()
@@ -242,7 +260,7 @@ impl AnalysisCache {
         );
         match result {
             Ok(relative) => {
-                let path = self.root.join(relative);
+                let path = self.resolve_relative(&relative)?;
                 Ok(path.is_file().then(|| path.to_string_lossy().into_owned()))
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -322,6 +340,8 @@ mod tests {
         )
         .unwrap();
         assert!(cache.artifact_dir("../escape").is_err());
+        assert!(cache.resolve_relative("../../source.mp4").is_err());
+        assert!(cache.resolve_relative("/etc/passwd").is_err());
         assert_eq!(cache.schema_version().unwrap(), 1);
         let safe = "a".repeat(64);
         assert!(cache.artifact_dir(&safe).unwrap().ends_with(&safe));

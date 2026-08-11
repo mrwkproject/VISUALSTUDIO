@@ -27,7 +27,7 @@ const clip = (id: string, timelineStart: number): TimelineClip => ({
 });
 const withTimeline = (timeline: TimelineClip[]) => {
   const project = createProject();
-  project.assets = [media];
+  project.assets = [{ ...media }];
   project.timeline = timeline;
   return project;
 };
@@ -70,5 +70,20 @@ describe('render plan', () => {
     const missing = withTimeline([clip('a', 0)]);
     missing.assets[0].missing = true;
     expect(() => createRenderPlan(missing, '/out')).toThrow(/Missing media/);
+  });
+
+  it('always renders original media even when derived proxy metadata exists', () => {
+    const project = withTimeline([clip('a', 0)]);
+    Object.assign(project.assets[0], {
+      proxyPath: '/cache/proxy.mp4',
+      previewPath: '/cache/proxy.mp4',
+      analysis: { proxyPath: '/cache/proxy.mp4' },
+    });
+
+    const plan = createRenderPlan(project, '/out');
+    expect(plan.segments[0]).toMatchObject({
+      kind: 'media',
+      sourcePath: '/source.mp4',
+    });
   });
 });

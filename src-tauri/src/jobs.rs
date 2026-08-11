@@ -11,7 +11,7 @@ use std::{
         Arc, Condvar, Mutex,
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
@@ -318,16 +318,49 @@ fn run_job(cache: &AnalysisCache, app: &AppHandle, job: &QueuedJob) -> Result<()
 fn atomic_promote(temp: &Path, final_path: &Path) -> Result<(), String> {
     fs::rename(temp, final_path).map_err(|e| e.to_string())
 }
-fn command_ok(mut command: Command) -> Result<(), String> {
-    let output = command.output().map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(())
+fn command_output_cancellable(mut command: Command, cancel: &AtomicBool) -> Result<String, String> {
+    command.stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("Process diagnostics unavailable")?;
+    let diagnostics = Arc::new(Mutex::new(VecDeque::<String>::new()));
+    let target = Arc::clone(&diagnostics);
+    let drain = thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Ok(mut lines) = target.lock() {
+                if lines.len() == 10_000 {
+                    lines.pop_front();
+                }
+                lines.push_back(line);
+            }
+        }
+    });
+    let status = loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = drain.join();
+            return Err("cancelled".into());
+        }
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            break status;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let _ = drain.join();
+    let output = diagnostics
+        .lock()
+        .map(|lines| lines.iter().cloned().collect::<Vec<_>>().join("\n"))
+        .unwrap_or_default();
+    if status.success() {
+        Ok(output)
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(stderr
+        Err(output
             .lines()
             .rev()
-            .take(20)
+            .take(40)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
@@ -356,7 +389,7 @@ fn thumbnail(cache: &AnalysisCache, job: &QueuedJob) -> Result<(), String> {
         "scale='if(gt(iw,ih),min(480,iw),-2)':'if(gt(iw,ih),-2,min(480,ih))'",
         temp.to_str().unwrap(),
     ]);
-    command_ok(command).inspect_err(|_| {
+    command_output_cancellable(command, &job.cancel).inspect_err(|_| {
         let _ = fs::remove_file(&temp);
     })?;
     atomic_promote(&temp, &final_path)?;
@@ -366,19 +399,17 @@ fn scenes(cache: &AnalysisCache, job: &QueuedJob) -> Result<(), String> {
     if !cache.scenes(&job.status.cache_key)?.is_empty() {
         return Ok(());
     }
-    let output = Command::new("ffmpeg")
-        .args([
-            "-i",
-            &job.request.source_path,
-            "-filter:v",
-            "select='gt(scene,0.3)',showinfo",
-            "-f",
-            "null",
-            "-",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut command = Command::new("ffmpeg");
+    command.args([
+        "-i",
+        &job.request.source_path,
+        "-filter:v",
+        "select='gt(scene,0.3)',showinfo",
+        "-f",
+        "null",
+        "-",
+    ]);
+    let stderr = command_output_cancellable(command, &job.cancel)?;
     let mut cuts = vec![0.0];
     for line in stderr.lines() {
         if let Some(rest) = line.split("pts_time:").nth(1) {
@@ -393,14 +424,32 @@ fn scenes(cache: &AnalysisCache, job: &QueuedJob) -> Result<(), String> {
             }
         }
     }
-    cuts.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    cuts.dedup_by(|a, b| (*a - *b).abs() < 0.05);
-    cuts.push(job.request.duration);
+    let ranges = build_scene_ranges(cuts, job.request.duration)?;
+    cache.set_scenes(&job.status.cache_key, &ranges)
+}
+
+fn build_scene_ranges(mut cuts: Vec<f64>, duration: f64) -> Result<Vec<(f64, f64)>, String> {
+    if !duration.is_finite() || duration <= 0.0 {
+        return Err("Invalid media duration for scene detection".into());
+    }
+    cuts.retain(|cut| cut.is_finite() && *cut > 0.01 && *cut < duration - 0.01);
+    cuts.push(0.0);
+    cuts.sort_by(|left, right| left.total_cmp(right));
+    cuts.dedup_by(|left, right| (*left - *right).abs() < 0.05);
+    cuts.push(duration);
     let ranges = cuts
         .windows(2)
-        .filter_map(|w| (w[1] - w[0] > 0.01).then_some((w[0], w[1])))
+        .filter_map(|window| (window[1] - window[0] > 0.01).then_some((window[0], window[1])))
         .collect::<Vec<_>>();
-    cache.set_scenes(&job.status.cache_key, &ranges)
+    if ranges.first().is_none_or(|scene| scene.0.abs() > 1e-6)
+        || ranges
+            .last()
+            .is_none_or(|scene| (scene.1 - duration).abs() > 0.01)
+        || ranges.windows(2).any(|pair| pair[0].1 > pair[1].0 + 1e-6)
+    {
+        return Err("Invalid scene timing result".into());
+    }
+    Ok(ranges)
 }
 fn scene_thumbnails(cache: &AnalysisCache, job: &QueuedJob) -> Result<(), String> {
     let scenes = cache.scenes(&job.status.cache_key)?;
@@ -432,7 +481,7 @@ fn scene_thumbnails(cache: &AnalysisCache, job: &QueuedJob) -> Result<(), String
             "scale=320:-2",
             temp.to_str().unwrap(),
         ]);
-        command_ok(command).inspect_err(|_| {
+        command_output_cancellable(command, &job.cancel).inspect_err(|_| {
             let _ = fs::remove_file(&temp);
         })?;
         atomic_promote(&temp, &final_path)?;
@@ -472,6 +521,11 @@ fn waveform(cache: &AnalysisCache, job: &QueuedJob) -> Result<(), String> {
     let mut index = 0usize;
     let mut bytes = [0u8; 4096];
     loop {
+        if job.cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("cancelled".into());
+        }
         let count = reader.read(&mut bytes).map_err(|e| e.to_string())?;
         if count == 0 {
             break;
@@ -527,14 +581,47 @@ fn proxy(cache: &AnalysisCache, app: &AppHandle, job: &QueuedJob) -> Result<(), 
         let _ = fs::remove_file(&temp);
         return Err("Proxy generation failed".into());
     }
+    let proxy_duration = probe_duration(&temp).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })?;
+    let tolerance = (job.request.duration * 0.005).max(0.25);
+    if (proxy_duration - job.request.duration).abs() > tolerance {
+        let _ = fs::remove_file(&temp);
+        return Err(format!(
+            "Proxy duration mismatch: source {:.3}s, proxy {:.3}s",
+            job.request.duration, proxy_duration
+        ));
+    }
     atomic_promote(&temp, &final_path)?;
     cache.set_proxy(
         &job.status.cache_key,
         &final_path,
         job.request.width.min(1280),
         job.request.height.min(720),
-        job.request.duration,
+        proxy_duration,
     )
+}
+
+fn probe_duration(path: &Path) -> Result<f64, String> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            path.to_str().ok_or("Invalid proxy path")?,
+        ])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err("Unable to validate proxy duration".into());
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "Invalid proxy duration".into())
 }
 
 pub fn build_proxy_args(request: &AnalysisRequest, output: &Path) -> Vec<String> {
@@ -577,6 +664,17 @@ mod tests {
         assert!(proxy_eligible(3840, 2160, "h264", 30.0));
         assert!(proxy_eligible(1920, 1080, "hevc", 30.0));
         assert!(!proxy_eligible(1920, 1080, "h264", 30.0));
+    }
+
+    #[test]
+    fn scene_ranges_are_sorted_and_cover_source() {
+        let ranges = build_scene_ranges(vec![4.0, f64::NAN, -1.0, 2.0, 2.01], 6.0).unwrap();
+        assert_eq!(ranges.first(), Some(&(0.0, 2.0)));
+        assert_eq!(ranges.last().map(|scene| scene.1), Some(6.0));
+        assert!(ranges.iter().all(|scene| scene.1 > scene.0));
+        assert!(ranges
+            .iter()
+            .all(|scene| ((scene.0 + scene.1) / 2.0) > scene.0));
     }
     #[test]
     fn proxy_arguments_are_webview_compatible() {
