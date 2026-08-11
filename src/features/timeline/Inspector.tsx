@@ -14,6 +14,12 @@ export function Inspector() {
     asset = project.assets.find((a) => a.id === clip?.assetId),
     [a, setA] = useState(0),
     [b, setB] = useState(0);
+  const captionId = useEditorStore((state) => state.selectedCaptionId);
+  const updateCaption = useEditorStore((state) => state.updateCaption);
+  const deleteCaption = useEditorStore((state) => state.deleteCaption);
+  const splitCaption = useEditorStore((state) => state.splitCaption);
+  const mergeCaptionNext = useEditorStore((state) => state.mergeCaptionNext);
+  const caption = project.captions?.cues.find((cue) => cue.id === captionId);
   const snapshots = useAnalysisStore((state) => state.snapshots);
   const jobs = useAnalysisStore((state) => state.jobs);
   const refresh = useAnalysisStore((state) => state.refresh);
@@ -24,6 +30,100 @@ export function Inspector() {
     setA(clip?.sourceIn || 0);
     setB(clip?.sourceOut || 0);
   }, [clip]);
+  if (caption) {
+    return (
+      <aside className="overflow-auto border-l border-line bg-panel p-4 text-xs">
+        <div className="mb-6 font-semibold tracking-widest text-slate-400">
+          CAPTION INSPECTOR
+        </div>
+        <label className="mb-3 block text-slate-400">
+          Text
+          <textarea
+            value={caption.text}
+            onChange={(event) =>
+              updateCaption(caption.id, { text: event.target.value })
+            }
+            className="mt-1 min-h-20 w-full rounded border border-line bg-black/30 p-2 text-white"
+          />
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="text-slate-400">
+            Start
+            <input
+              type="number"
+              step="0.01"
+              value={caption.timelineStart}
+              onChange={(event) => {
+                const value = Number(event.target.value);
+                if (value >= 0 && value < caption.timelineEnd)
+                  updateCaption(caption.id, { timelineStart: value });
+              }}
+              className="mt-1 w-full rounded bg-black/30 p-2 text-white"
+            />
+          </label>
+          <label className="text-slate-400">
+            End
+            <input
+              type="number"
+              step="0.01"
+              value={caption.timelineEnd}
+              onChange={(event) => {
+                const value = Number(event.target.value);
+                if (value > caption.timelineStart)
+                  updateCaption(caption.id, { timelineEnd: value });
+              }}
+              className="mt-1 w-full rounded bg-black/30 p-2 text-white"
+            />
+          </label>
+        </div>
+        <label className="mt-3 block text-slate-400">
+          Style
+          <select
+            value={caption.styleId}
+            onChange={(event) =>
+              updateCaption(caption.id, { styleId: event.target.value })
+            }
+            className="mt-1 w-full rounded bg-black/30 p-2 text-white"
+          >
+            {project.captions?.styles.map((style) => (
+              <option key={style.id} value={style.id}>
+                {style.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <button
+            onClick={() =>
+              splitCaption(
+                caption.id,
+                (caption.timelineStart + caption.timelineEnd) / 2,
+              )
+            }
+            className="rounded bg-white/10 py-2"
+          >
+            Split
+          </button>
+          <button
+            onClick={() => mergeCaptionNext(caption.id)}
+            className="rounded bg-white/10 py-2"
+          >
+            Merge next
+          </button>
+        </div>
+        <button
+          onClick={() => deleteCaption(caption.id)}
+          className="mt-5 w-full rounded bg-red-950 py-2 text-red-300"
+        >
+          Delete caption
+        </button>
+        <div className="mt-3 text-slate-500">
+          Caption edits are stored in the Version 1 project and participate in
+          undo/redo.
+        </div>
+      </aside>
+    );
+  }
   if (!clip && selectedAsset) {
     const analysis = snapshots[selectedAsset.id];
     const assetJobs = Object.values(jobs).filter(
@@ -32,6 +132,11 @@ export function Inspector() {
     const proxyJob = assetJobs.find(
       (job) =>
         job.jobType === 'PROXY' && ['queued', 'running'].includes(job.state),
+    );
+    const transcriptJob = assetJobs.find(
+      (job) =>
+        job.jobType === 'TRANSCRIPTION' &&
+        ['queued', 'running'].includes(job.state),
     );
     const failedJob = [...assetJobs]
       .reverse()
@@ -81,6 +186,36 @@ export function Inspector() {
               {analysis?.proxyPath ? 'ready' : (proxyJob?.state ?? 'none')}
             </span>
           </div>
+          <div>
+            Transcript{' '}
+            <span className="float-right text-slate-300">
+              {analysis?.transcript
+                ? 'ready'
+                : (transcriptJob?.state ?? 'not generated')}
+            </span>
+          </div>
+          {analysis?.transcript && (
+            <>
+              <div>
+                Language{' '}
+                <span className="float-right text-slate-300">
+                  {analysis.transcript.language}
+                </span>
+              </div>
+              <div>
+                Model{' '}
+                <span className="float-right text-slate-300">
+                  {analysis.transcript.model}
+                </span>
+              </div>
+              <div>
+                Words{' '}
+                <span className="float-right text-slate-300">
+                  {analysis.transcript.words.length}
+                </span>
+              </div>
+            </>
+          )}
         </div>
         <button
           onClick={() =>

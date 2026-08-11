@@ -8,6 +8,8 @@ import type {
   AnalysisJob,
   AnalysisRequest,
   AnalysisSnapshot,
+  TranscriptionBackendStatus,
+  TranscriptionRequest,
 } from '../types/project';
 
 export const isTauri = () => '__TAURI_INTERNALS__' in window;
@@ -45,4 +47,15 @@ export const native = {
     invoke('clear_analysis_cache', { sourcePath }),
   onAnalysisJob: (callback: (job: AnalysisJob) => void): Promise<UnlistenFn> =>
     listen<AnalysisJob>('analysis-job', ({ payload }) => callback(payload)),
+  enqueueTranscription: (request: TranscriptionRequest): Promise<AnalysisJob> =>
+    invoke('enqueue_transcription', { request }),
+  transcriptionStatus: (): Promise<TranscriptionBackendStatus> =>
+    invoke('transcription_status'),
+  importTranscriptionModel: (
+    modelId: string,
+    sourceDirectory: string,
+  ): Promise<void> =>
+    invoke('import_transcription_model', { modelId, sourceDirectory }),
+  writeSubtitleAtomic: (path: string, contents: string): Promise<void> =>
+    invoke('write_subtitle_atomic', { path, contents }),
 };

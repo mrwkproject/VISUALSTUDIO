@@ -5,6 +5,11 @@ import { createRenderPlan } from '../../services/render';
 import { useEditorStore } from '../../stores/editorStore';
 import type { RenderProgress } from '../../types/project';
 import { formatTime } from '../../utils/time';
+import {
+  serializeAss,
+  serializeSrt,
+  serializeVtt,
+} from '../../services/subtitles';
 
 type ExportStatus =
   | 'idle'
@@ -23,6 +28,8 @@ export function ExportDialog({ close }: { close: () => void }) {
   const [status, setStatus] = useState<ExportStatus>('idle');
   const [detail, setDetail] = useState('');
   const [progress, setProgress] = useState<RenderProgress | null>(null);
+  const [burnSubtitles, setBurnSubtitles] = useState(false);
+  const [burnAvailable, setBurnAvailable] = useState(false);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -37,6 +44,10 @@ export function ExportDialog({ close }: { close: () => void }) {
     return () => unlisten?.();
   }, []);
 
+  useEffect(() => {
+    void native.status().then((status) => setBurnAvailable(status.subtitles));
+  }, []);
+
   async function start() {
     try {
       const path = await save({
@@ -47,7 +58,15 @@ export function ExportDialog({ close }: { close: () => void }) {
       setStatus('preparing');
       setDetail('Preparing render plan…');
       setProgress(null);
-      await native.render(createRenderPlan(project, path));
+      const plan = createRenderPlan(project, path);
+      if (burnSubtitles && project.captions?.cues.length)
+        plan.subtitleAss = serializeAss(
+          project.captions.cues,
+          project.captions.styles,
+          project.settings.width,
+          project.settings.height,
+        );
+      await native.render(plan);
       setStatus('success');
       setDetail(`Exported to ${path}`);
     } catch (error) {
@@ -60,6 +79,28 @@ export function ExportDialog({ close }: { close: () => void }) {
         setDetail(message);
       }
     }
+  }
+
+  async function exportSidecar(extension: 'srt' | 'vtt' | 'ass') {
+    if (!project.captions?.cues.length) return;
+    const path = await save({
+      defaultPath: `${project.name}.${extension}`,
+      filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
+    });
+    if (!path) return;
+    const contents =
+      extension === 'srt'
+        ? serializeSrt(project.captions.cues)
+        : extension === 'vtt'
+          ? serializeVtt(project.captions.cues)
+          : serializeAss(
+              project.captions.cues,
+              project.captions.styles,
+              project.settings.width,
+              project.settings.height,
+            );
+    await native.writeSubtitleAtomic(path, contents);
+    setDetail(`Exported subtitles to ${path}`);
   }
 
   async function cancel() {
@@ -110,6 +151,33 @@ export function ExportDialog({ close }: { close: () => void }) {
               )}
             </div>
           )}
+        </div>
+        <label className="mb-3 flex items-center gap-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            checked={burnSubtitles}
+            disabled={!burnAvailable || !project.captions?.cues.length}
+            onChange={(event) => setBurnSubtitles(event.target.checked)}
+          />
+          Burn subtitles into video
+        </label>
+        {!burnAvailable && (
+          <div className="mb-3 text-[10px] text-amber-300">
+            This FFmpeg build has no subtitles/libass filter. Sidecar export
+            remains available.
+          </div>
+        )}
+        <div className="mb-4 flex gap-2">
+          {(['srt', 'vtt', 'ass'] as const).map((extension) => (
+            <button
+              key={extension}
+              disabled={!project.captions?.cues.length}
+              onClick={() => void exportSidecar(extension)}
+              className="rounded bg-white/10 px-3 py-1 text-[10px] disabled:opacity-40"
+            >
+              Export {extension.toUpperCase()}
+            </button>
+          ))}
         </div>
         <div className="flex justify-end gap-2">
           <button

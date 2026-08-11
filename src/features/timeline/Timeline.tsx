@@ -23,6 +23,9 @@ export function Timeline() {
     past = useEditorStore((s) => s.past),
     future = useEditorStore((s) => s.future),
     error = useEditorStore((s) => s.setError);
+  const selectedCaption = useEditorStore((s) => s.selectedCaptionId);
+  const selectCaption = useEditorStore((s) => s.selectCaption);
+  const captions = project.captions?.cues ?? [];
   const snapshots = useAnalysisStore((state) => state.snapshots);
   const width = Math.max(
     1200,
@@ -88,7 +91,7 @@ export function Timeline() {
         ref={box}
         onClick={click}
         className="relative flex-1 overflow-auto"
-        style={{ minHeight: 160 }}
+        style={{ minHeight: 210 }}
       >
         <div className="relative h-full" style={{ width }}>
           <div className="absolute left-[70px] top-0 h-7 right-0 border-b border-line bg-panel">
@@ -168,6 +171,31 @@ export function Timeline() {
                 </button>
               );
             })}
+          </div>
+          <div className="absolute left-0 top-[116px] h-12 w-[70px] border-r border-t border-line bg-panel p-3 text-[10px] font-bold text-amber-300">
+            CAPTIONS
+          </div>
+          <div className="absolute left-[70px] right-0 top-[116px] h-12 border-t border-line bg-amber-950/10">
+            {captions.map((cue) => (
+              <button
+                key={cue.id}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  selectCaption(cue.id);
+                  seek(cue.timelineStart);
+                }}
+                className={`absolute top-1 h-9 overflow-hidden rounded border px-1 text-left text-[9px] ${selectedCaption === cue.id ? 'border-amber-200 bg-amber-600' : 'border-amber-700 bg-amber-900'}`}
+                style={{
+                  left: cue.timelineStart * zoom,
+                  width: Math.max(
+                    (cue.timelineEnd - cue.timelineStart) * zoom,
+                    18,
+                  ),
+                }}
+              >
+                {cue.text}
+              </button>
+            ))}
           </div>
           <div
             className="pointer-events-none absolute top-0 bottom-0 w-px bg-red-400"

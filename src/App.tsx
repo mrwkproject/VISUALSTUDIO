@@ -40,7 +40,7 @@ export default function App() {
         .status()
         .then(setTools)
         .catch((e) => setError(String(e)));
-    else setTools({ ffmpeg: false, ffprobe: false });
+    else setTools({ ffmpeg: false, ffprobe: false, subtitles: false });
     const timer = setInterval(() => autosave().catch(() => {}), 30000);
     return () => clearInterval(timer);
   }, [setError]);

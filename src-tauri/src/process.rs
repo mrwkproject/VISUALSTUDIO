@@ -1,7 +1,9 @@
 use crate::render::{build_ffmpeg_args, validate_plan, RenderPlan, RenderProgress};
 use std::{
     collections::VecDeque,
+    fs,
     io::{BufRead, BufReader},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -13,6 +15,22 @@ use std::{
 use tauri::{AppHandle, Emitter};
 
 const STDERR_TAIL_LINES: usize = 80;
+
+struct RenderArtifacts {
+    video: PathBuf,
+    subtitle: Option<PathBuf>,
+    keep_video: bool,
+}
+impl Drop for RenderArtifacts {
+    fn drop(&mut self) {
+        if !self.keep_video {
+            let _ = fs::remove_file(&self.video);
+        }
+        if let Some(path) = &self.subtitle {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct RenderProcessState {
@@ -71,8 +89,28 @@ pub fn run_render(
     state.cancelled.store(false, Ordering::Release);
     emit_progress(app, "preparing", 0.0, plan.duration);
 
+    let destination = Path::new(&plan.output_path);
+    let parent = destination.parent().ok_or("Invalid export path")?;
+    let token = uuid::Uuid::new_v4();
+    let video_temp = parent.join(format!(".viso-{token}.rendering.mp4"));
+    let subtitle_temp = plan
+        .subtitle_ass
+        .as_ref()
+        .map(|_| parent.join(format!(".viso-{token}.captions.ass")));
+    if let (Some(contents), Some(path)) = (&plan.subtitle_ass, &subtitle_temp) {
+        fs::write(path, contents.as_bytes())
+            .map_err(|e| format!("Unable to prepare subtitle file: {e}"))?;
+    }
+    let mut artifacts = RenderArtifacts {
+        video: video_temp.clone(),
+        subtitle: subtitle_temp.clone(),
+        keep_video: false,
+    };
+    let mut execution_plan = plan.clone();
+    execution_plan.output_path = video_temp.to_string_lossy().into_owned();
+
     let mut child = Command::new("ffmpeg")
-        .args(build_ffmpeg_args(&plan))
+        .args(build_ffmpeg_args(&execution_plan, subtitle_temp.as_deref()))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -154,6 +192,9 @@ pub fn run_render(
         ));
     }
     emit_progress(app, "finalizing", plan.duration, plan.duration);
+    fs::rename(&video_temp, destination)
+        .map_err(|error| format!("Unable to promote completed export: {error}"))?;
+    artifacts.keep_video = true;
     Ok(())
 }
 

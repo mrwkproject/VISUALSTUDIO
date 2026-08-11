@@ -1,5 +1,5 @@
 use rusqlite::{params, Connection};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -7,7 +7,39 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptSegment {
+    pub index: usize,
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptWord {
+    pub index: usize,
+    pub segment_index: usize,
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+    pub probability: Option<f64>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptResult {
+    #[serde(default)]
+    pub run_id: String,
+    pub language: String,
+    pub duration: f64,
+    pub engine: String,
+    pub engine_version: String,
+    pub model: String,
+    pub segments: Vec<TranscriptSegment>,
+    pub words: Vec<TranscriptWord>,
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,7 +117,27 @@ impl AnalysisCache {
             })
             .map_err(|error| error.to_string())?;
         if version != SCHEMA_VERSION {
-            return Err(format!("Unsupported analysis cache schema {version}"));
+            if version == 1 {
+                connection.execute_batch(
+                    "BEGIN IMMEDIATE;
+                     CREATE TABLE IF NOT EXISTS transcription_runs(
+                       id TEXT PRIMARY KEY, media_cache_key TEXT NOT NULL, config_key TEXT NOT NULL UNIQUE,
+                       engine TEXT NOT NULL, engine_version TEXT NOT NULL, model TEXT NOT NULL,
+                       language_requested TEXT NOT NULL, language_detected TEXT NOT NULL,
+                       duration REAL NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                     CREATE TABLE IF NOT EXISTS transcript_segments(
+                       run_id TEXT NOT NULL, segment_index INTEGER NOT NULL, start REAL NOT NULL,
+                       end REAL NOT NULL, text TEXT NOT NULL, PRIMARY KEY(run_id,segment_index));
+                     CREATE TABLE IF NOT EXISTS transcript_words(
+                       run_id TEXT NOT NULL, word_index INTEGER NOT NULL, segment_index INTEGER NOT NULL,
+                       start REAL NOT NULL, end REAL NOT NULL, text TEXT NOT NULL, probability REAL,
+                       PRIMARY KEY(run_id,word_index));
+                     UPDATE schema_meta SET version=2;
+                     COMMIT;",
+                ).map_err(|error| error.to_string())?;
+            } else {
+                return Err(format!("Unsupported analysis cache schema {version}"));
+            }
         }
         Ok(())
     }
@@ -273,6 +325,14 @@ impl AnalysisCache {
             fs::remove_dir_all(&directory).map_err(|e| e.to_string())?;
         }
         let connection = self.connection()?;
+        connection.execute("DELETE FROM transcript_words WHERE run_id IN (SELECT id FROM transcription_runs WHERE media_cache_key=?1)", [key]).map_err(|e| e.to_string())?;
+        connection.execute("DELETE FROM transcript_segments WHERE run_id IN (SELECT id FROM transcription_runs WHERE media_cache_key=?1)", [key]).map_err(|e| e.to_string())?;
+        connection
+            .execute(
+                "DELETE FROM transcription_runs WHERE media_cache_key=?1",
+                [key],
+            )
+            .map_err(|e| e.to_string())?;
         for table in ["artifacts", "scenes", "waveforms", "proxies", "media_cache"] {
             connection
                 .execute(&format!("DELETE FROM {table} WHERE cache_key=?1"), [key])
@@ -280,6 +340,115 @@ impl AnalysisCache {
         }
         Ok(())
     }
+
+    pub fn set_transcript(
+        &self,
+        media_key: &str,
+        config_key: &str,
+        requested_language: &str,
+        result: &TranscriptResult,
+    ) -> Result<(), String> {
+        validate_transcript(result)?;
+        let mut connection = self.connection()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        transaction.execute("DELETE FROM transcript_words WHERE run_id IN (SELECT id FROM transcription_runs WHERE config_key=?1)", [config_key]).map_err(|e| e.to_string())?;
+        transaction.execute("DELETE FROM transcript_segments WHERE run_id IN (SELECT id FROM transcription_runs WHERE config_key=?1)", [config_key]).map_err(|e| e.to_string())?;
+        transaction
+            .execute(
+                "DELETE FROM transcription_runs WHERE config_key=?1",
+                [config_key],
+            )
+            .map_err(|e| e.to_string())?;
+        transaction.execute("INSERT INTO transcription_runs(id,media_cache_key,config_key,engine,engine_version,model,language_requested,language_detected,duration,status,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'completed',datetime('now'),datetime('now'))", params![result.run_id,media_key,config_key,result.engine,result.engine_version,result.model,requested_language,result.language,result.duration]).map_err(|e| e.to_string())?;
+        for segment in &result.segments {
+            transaction.execute("INSERT INTO transcript_segments(run_id,segment_index,start,end,text) VALUES(?1,?2,?3,?4,?5)", params![result.run_id,segment.index,segment.start,segment.end,segment.text]).map_err(|e| e.to_string())?;
+        }
+        for word in &result.words {
+            transaction.execute("INSERT INTO transcript_words(run_id,word_index,segment_index,start,end,text,probability) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![result.run_id,word.index,word.segment_index,word.start,word.end,word.text,word.probability]).map_err(|e| e.to_string())?;
+        }
+        transaction.commit().map_err(|error| error.to_string())
+    }
+
+    pub fn transcript(&self, media_key: &str) -> Result<Option<TranscriptResult>, String> {
+        let connection = self.connection()?;
+        let run = connection.query_row("SELECT id,language_detected,duration,engine,engine_version,model FROM transcription_runs WHERE media_cache_key=?1 AND status='completed' ORDER BY updated_at DESC LIMIT 1", [media_key], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,f64>(2)?,row.get::<_,String>(3)?,row.get::<_,String>(4)?,row.get::<_,String>(5)?)));
+        let (run_id, language, duration, engine, engine_version, model) = match run {
+            Ok(value) => value,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut statement = connection.prepare("SELECT segment_index,start,end,text FROM transcript_segments WHERE run_id=?1 ORDER BY segment_index").map_err(|e|e.to_string())?;
+        let segments = statement
+            .query_map([&run_id], |row| {
+                Ok(TranscriptSegment {
+                    index: row.get(0)?,
+                    start: row.get(1)?,
+                    end: row.get(2)?,
+                    text: row.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let mut statement = connection.prepare("SELECT word_index,segment_index,start,end,text,probability FROM transcript_words WHERE run_id=?1 ORDER BY word_index").map_err(|e|e.to_string())?;
+        let words = statement
+            .query_map([&run_id], |row| {
+                Ok(TranscriptWord {
+                    index: row.get(0)?,
+                    segment_index: row.get(1)?,
+                    start: row.get(2)?,
+                    end: row.get(3)?,
+                    text: row.get(4)?,
+                    probability: row.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(Some(TranscriptResult {
+            run_id,
+            language,
+            duration,
+            engine,
+            engine_version,
+            model,
+            segments,
+            words,
+        }))
+    }
+    pub fn transcript_by_config(&self, config_key: &str) -> Result<Option<String>, String> {
+        let connection = self.connection()?;
+        match connection.query_row(
+            "SELECT id FROM transcription_runs WHERE config_key=?1 AND status='completed'",
+            [config_key],
+            |row| row.get::<_, String>(0),
+        ) {
+            Ok(id) => Ok(Some(id)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+pub fn validate_transcript(result: &TranscriptResult) -> Result<(), String> {
+    if !result.duration.is_finite() || result.duration < 0.0 {
+        return Err("Invalid transcript duration".into());
+    }
+    let mut previous = 0.0;
+    for word in &result.words {
+        if !word.start.is_finite()
+            || !word.end.is_finite()
+            || word.start < previous
+            || word.end < word.start
+            || word.end > result.duration + 0.25
+        {
+            return Err("Invalid transcript word timing".into());
+        }
+        previous = word.start;
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -342,8 +511,49 @@ mod tests {
         assert!(cache.artifact_dir("../escape").is_err());
         assert!(cache.resolve_relative("../../source.mp4").is_err());
         assert!(cache.resolve_relative("/etc/passwd").is_err());
-        assert_eq!(cache.schema_version().unwrap(), 1);
+        assert_eq!(cache.schema_version().unwrap(), 2);
         let safe = "a".repeat(64);
         assert!(cache.artifact_dir(&safe).unwrap().ends_with(&safe));
+    }
+    #[test]
+    fn migrates_v1_database_and_round_trips_transcript() {
+        let root =
+            std::env::temp_dir().join(format!("viso-migration-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("viso")).unwrap();
+        let db = Connection::open(root.join("viso/analysis.sqlite3")).unwrap();
+        db.execute_batch("CREATE TABLE schema_meta(version INTEGER NOT NULL); INSERT INTO schema_meta VALUES(1);").unwrap();
+        drop(db);
+        let cache = AnalysisCache::new(root.clone()).unwrap();
+        assert_eq!(cache.schema_version().unwrap(), 2);
+        let result = TranscriptResult {
+            run_id: "run".into(),
+            language: "id".into(),
+            duration: 2.0,
+            engine: "fixture".into(),
+            engine_version: "1".into(),
+            model: "tiny".into(),
+            segments: vec![TranscriptSegment {
+                index: 0,
+                start: 0.0,
+                end: 1.0,
+                text: "Halo".into(),
+            }],
+            words: vec![TranscriptWord {
+                index: 0,
+                segment_index: 0,
+                start: 0.0,
+                end: 1.0,
+                text: "Halo".into(),
+                probability: Some(0.9),
+            }],
+        };
+        cache
+            .set_transcript("media", "config", "auto", &result)
+            .unwrap();
+        assert_eq!(
+            cache.transcript("media").unwrap().unwrap().words[0].text,
+            "Halo"
+        );
+        let _ = fs::remove_dir_all(root);
     }
 }

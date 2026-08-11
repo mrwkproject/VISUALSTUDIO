@@ -1,10 +1,12 @@
-use crate::cache::{fingerprint, AnalysisCache, MediaFingerprint, SceneRecord, WaveformRecord};
+use crate::cache::{
+    fingerprint, AnalysisCache, MediaFingerprint, SceneRecord, TranscriptResult, WaveformRecord,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     fs,
     io::{BufRead, BufReader, Read},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -24,6 +26,7 @@ pub enum JobType {
     SceneThumbnails,
     Waveform,
     Proxy,
+    Transcription,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -48,6 +51,28 @@ pub struct AnalysisRequest {
     pub codec: String,
     pub has_audio: bool,
     pub force_proxy: bool,
+    #[serde(default)]
+    pub transcription: Option<TranscriptionConfig>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptionConfig {
+    pub model: String,
+    pub language: String,
+    pub device: String,
+    pub word_timestamps: bool,
+    pub vad: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptionRequest {
+    pub asset_id: String,
+    pub source_path: String,
+    pub duration: f64,
+    pub has_audio: bool,
+    pub config: TranscriptionConfig,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -60,6 +85,9 @@ pub struct JobStatus {
     pub state: JobState,
     pub progress: f64,
     pub error: Option<String>,
+    pub phase: Option<String>,
+    pub processed_seconds: Option<f64>,
+    pub total_seconds: Option<f64>,
 }
 
 #[derive(Clone)]
@@ -80,6 +108,8 @@ pub struct JobManager {
     shared: Arc<(Mutex<Inner>, Condvar)>,
     cache: AnalysisCache,
     app: AppHandle,
+    models_dir: PathBuf,
+    engine_dir: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -90,10 +120,16 @@ pub struct AnalysisSnapshot {
     pub scenes: Vec<SceneRecord>,
     pub waveform: Option<WaveformRecord>,
     pub proxy_path: Option<String>,
+    pub transcript: Option<TranscriptResult>,
 }
 
 impl JobManager {
-    pub fn new(cache: AnalysisCache, app: AppHandle) -> Self {
+    pub fn new(
+        cache: AnalysisCache,
+        app: AppHandle,
+        models_dir: PathBuf,
+        engine_dir: PathBuf,
+    ) -> Self {
         let manager = Self {
             shared: Arc::new((
                 Mutex::new(Inner {
@@ -106,6 +142,8 @@ impl JobManager {
             )),
             cache,
             app,
+            models_dir,
+            engine_dir,
         };
         manager.start_worker();
         manager
@@ -151,41 +189,97 @@ impl JobManager {
             .upsert_media(&fp.key, &request.source_path, &fp, request.duration)?;
         self.enqueue(request, &fp, JobType::Proxy)
     }
+    pub fn enqueue_transcription(
+        &self,
+        request: TranscriptionRequest,
+    ) -> Result<JobStatus, String> {
+        if !request.has_audio {
+            return Ok(JobStatus {
+                id: Uuid::new_v4().to_string(),
+                asset_id: request.asset_id,
+                cache_key: String::new(),
+                job_type: JobType::Transcription,
+                state: JobState::Completed,
+                progress: 1.0,
+                error: Some("not-applicable: media has no audio".into()),
+                phase: Some("not-applicable".into()),
+                processed_seconds: Some(0.0),
+                total_seconds: Some(request.duration),
+            });
+        }
+        validate_transcription_config(&request.config)?;
+        let fp = fingerprint(&request.source_path)?;
+        self.cache
+            .upsert_media(&fp.key, &request.source_path, &fp, request.duration)?;
+        let config_key = transcription_cache_key(&fp.key, &request.config)?;
+        let analysis = AnalysisRequest {
+            asset_id: request.asset_id,
+            source_path: request.source_path,
+            duration: request.duration,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            codec: String::new(),
+            has_audio: true,
+            force_proxy: false,
+            transcription: Some(request.config),
+        };
+        self.enqueue_with_key(analysis, JobType::Transcription, config_key)
+    }
     fn enqueue(
         &self,
         request: AnalysisRequest,
         fp: &MediaFingerprint,
         kind: JobType,
     ) -> Result<JobStatus, String> {
-        if self.cached(&fp.key, kind)? {
+        self.enqueue_with_key(request, kind, fp.key.clone())
+    }
+    fn enqueue_with_key(
+        &self,
+        request: AnalysisRequest,
+        kind: JobType,
+        job_key: String,
+    ) -> Result<JobStatus, String> {
+        if self.cached(&job_key, kind)? {
             return Ok(JobStatus {
                 id: Uuid::new_v4().to_string(),
                 asset_id: request.asset_id,
-                cache_key: fp.key.clone(),
+                cache_key: job_key,
                 job_type: kind,
                 state: JobState::Completed,
                 progress: 1.0,
                 error: None,
+                phase: Some("cached".into()),
+                processed_seconds: Some(request.duration),
+                total_seconds: Some(request.duration),
             });
         }
         let (lock, condition) = &*self.shared;
         let mut inner = lock.lock().map_err(|_| "Job queue unavailable")?;
-        if let Some(id) = inner.active_keys.get(&(fp.key.clone(), kind)) {
+        if let Some(id) = inner.active_keys.get(&(job_key.clone(), kind)) {
             return Ok(inner.jobs[id].clone());
         }
         let status = JobStatus {
             id: Uuid::new_v4().to_string(),
             asset_id: request.asset_id.clone(),
-            cache_key: fp.key.clone(),
+            cache_key: job_key.clone(),
             job_type: kind,
             state: JobState::Queued,
             progress: 0.0,
             error: None,
+            phase: Some(
+                if kind == JobType::Transcription {
+                    "preparing"
+                } else {
+                    "queued"
+                }
+                .into(),
+            ),
+            processed_seconds: Some(0.0),
+            total_seconds: Some(request.duration),
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        inner
-            .active_keys
-            .insert((fp.key.clone(), kind), status.id.clone());
+        inner.active_keys.insert((job_key, kind), status.id.clone());
         inner.jobs.insert(status.id.clone(), status.clone());
         inner
             .cancellations
@@ -215,13 +309,28 @@ impl JobManager {
             }
             JobType::Waveform => Ok(self.cache.waveform(key)?.is_some()),
             JobType::Proxy => Ok(self.cache.proxy(key)?.is_some()),
+            JobType::Transcription => Ok(self.cache.transcript_by_config(key)?.is_some()),
         }
     }
     fn execute(&self, mut job: QueuedJob) {
         let started = Instant::now();
         job.status.state = JobState::Running;
+        job.status.phase = Some(
+            if job.status.job_type == JobType::Transcription {
+                "loading-model"
+            } else {
+                "running"
+            }
+            .into(),
+        );
         self.update(job.status.clone());
-        let result = run_job(&self.cache, &self.app, &job);
+        let result = run_job(
+            &self.cache,
+            &self.app,
+            &self.models_dir,
+            &self.engine_dir,
+            &job,
+        );
         job.status.state = match &result {
             Ok(()) => JobState::Completed,
             Err(error) if error == "cancelled" => JobState::Cancelled,
@@ -233,6 +342,10 @@ impl JobManager {
             job.status.progress
         };
         job.status.error = result.err();
+        if job.status.state == JobState::Completed {
+            job.status.phase = Some("finalizing".into());
+            job.status.processed_seconds = job.status.total_seconds;
+        }
         self.update(job.status.clone());
         eprintln!(
             "analysis job={} asset={} type={:?} state={:?} duration_ms={} error={:?}",
@@ -291,6 +404,7 @@ impl JobManager {
             scenes: self.cache.scenes(&fp.key)?,
             waveform: self.cache.waveform(&fp.key)?,
             proxy_path: self.cache.proxy(&fp.key)?,
+            transcript: self.cache.transcript(&fp.key)?,
         })
     }
     pub fn clear(&self, path: &str) -> Result<(), String> {
@@ -306,14 +420,45 @@ pub fn proxy_eligible(width: u32, height: u32, codec: &str, fps: f64) -> bool {
         || fps > 60.0
 }
 
-fn run_job(cache: &AnalysisCache, app: &AppHandle, job: &QueuedJob) -> Result<(), String> {
+fn run_job(
+    cache: &AnalysisCache,
+    app: &AppHandle,
+    models_dir: &Path,
+    engine_dir: &Path,
+    job: &QueuedJob,
+) -> Result<(), String> {
     match job.status.job_type {
         JobType::Thumbnail => thumbnail(cache, job),
         JobType::SceneDetection => scenes(cache, job),
         JobType::SceneThumbnails => scene_thumbnails(cache, job),
         JobType::Waveform => waveform(cache, job),
         JobType::Proxy => proxy(cache, app, job),
+        JobType::Transcription => transcription(cache, job, models_dir, engine_dir),
     }
+}
+
+fn validate_transcription_config(config: &TranscriptionConfig) -> Result<(), String> {
+    if !matches!(config.model.as_str(), "tiny" | "base" | "small" | "medium")
+        || !matches!(config.language.as_str(), "auto" | "en" | "id")
+        || !matches!(config.device.as_str(), "auto" | "cpu")
+        || !config.word_timestamps
+    {
+        return Err("Unsupported transcription configuration".into());
+    }
+    Ok(())
+}
+
+fn transcription_cache_key(
+    media_key: &str,
+    config: &TranscriptionConfig,
+) -> Result<String, String> {
+    validate_transcription_config(config)?;
+    use sha2::Digest;
+    let mut digest = sha2::Sha256::new();
+    digest.update(media_key.as_bytes());
+    digest.update(b"faster-whisper:1");
+    digest.update(serde_json::to_vec(config).map_err(|e| e.to_string())?);
+    Ok(hex::encode(digest.finalize()))
 }
 fn atomic_promote(temp: &Path, final_path: &Path) -> Result<(), String> {
     fs::rename(temp, final_path).map_err(|e| e.to_string())
@@ -367,6 +512,114 @@ fn command_output_cancellable(mut command: Command, cancel: &AtomicBool) -> Resu
             .collect::<Vec<_>>()
             .join("\n"))
     }
+}
+
+fn json_command_cancellable(mut command: Command, cancel: &AtomicBool) -> Result<String, String> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or("Transcription output unavailable")?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("Transcription diagnostics unavailable")?;
+    let diagnostics = Arc::new(Mutex::new(VecDeque::<String>::new()));
+    let target = Arc::clone(&diagnostics);
+    let drain = thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Ok(mut lines) = target.lock() {
+                if lines.len() == 200 {
+                    lines.pop_front();
+                }
+                lines.push_back(line);
+            }
+        }
+    });
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let output_target = Arc::clone(&output);
+    let read_stdout = thread::spawn(move || {
+        stdout.read_to_end(&mut output_target.lock().expect("transcription output"))
+    });
+    let status = loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = drain.join();
+            let _ = read_stdout.join();
+            return Err("cancelled".into());
+        }
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            break status;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let _ = drain.join();
+    let _ = read_stdout.join();
+    if !status.success() {
+        return Err(diagnostics
+            .lock()
+            .map(|lines| lines.iter().cloned().collect::<Vec<_>>().join("\n"))
+            .unwrap_or_else(|_| "Transcription failed".into()));
+    }
+    let bytes = output
+        .lock()
+        .map_err(|_| "Transcription output unavailable")?;
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err("Transcription output exceeded safety limit".into());
+    }
+    String::from_utf8(bytes.clone()).map_err(|_| "Transcription output was not UTF-8".into())
+}
+
+fn transcription(
+    cache: &AnalysisCache,
+    job: &QueuedJob,
+    models_dir: &Path,
+    engine_dir: &Path,
+) -> Result<(), String> {
+    let config = job
+        .request
+        .transcription
+        .as_ref()
+        .ok_or("Missing transcription config")?;
+    validate_transcription_config(config)?;
+    let model_path = models_dir.join(&config.model);
+    if !model_path.is_dir() {
+        return Err(format!(
+            "Model '{}' is not installed. Import it into {}",
+            config.model,
+            models_dir.display()
+        ));
+    }
+    if !engine_dir.join("viso_engine").is_dir() {
+        return Err("VISO Python engine was not found".into());
+    }
+    let python = std::env::var("VISO_PYTHON").unwrap_or_else(|_| "python3".into());
+    let mut command = Command::new(python);
+    command.env("PYTHONPATH", engine_dir).args([
+        "-m",
+        "viso_engine",
+        "transcribe",
+        &job.request.source_path,
+        "--model-path",
+        model_path.to_str().ok_or("Invalid model path")?,
+        "--model",
+        &config.model,
+        "--language",
+        &config.language,
+        "--device",
+        &config.device,
+    ]);
+    if config.vad {
+        command.arg("--vad");
+    }
+    let output = json_command_cancellable(command, &job.cancel)?;
+    let mut result: TranscriptResult = serde_json::from_str(&output)
+        .map_err(|error| format!("Invalid transcription output: {error}"))?;
+    result.run_id = Uuid::new_v4().to_string();
+    let media = fingerprint(&job.request.source_path)?;
+    cache.set_transcript(&media.key, &job.status.cache_key, &config.language, &result)
 }
 fn thumbnail(cache: &AnalysisCache, job: &QueuedJob) -> Result<(), String> {
     if cache.artifact(&job.status.cache_key, "poster")?.is_some() {
@@ -688,6 +941,7 @@ mod tests {
             codec: "hevc".into(),
             has_audio: true,
             force_proxy: true,
+            transcription: None,
         };
         let args = build_proxy_args(&request, Path::new("/proxy.mp4"));
         assert!(args.contains(&"libx264".into()));
@@ -759,6 +1013,7 @@ mod tests {
             codec: "h264".into(),
             has_audio: true,
             force_proxy: true,
+            transcription: None,
         };
         let make_job = |kind| QueuedJob {
             status: JobStatus {
@@ -769,6 +1024,9 @@ mod tests {
                 state: JobState::Running,
                 progress: 0.0,
                 error: None,
+                phase: None,
+                processed_seconds: None,
+                total_seconds: Some(3.0),
             },
             request: request.clone(),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -850,5 +1108,22 @@ mod tests {
         assert_eq!(original.len(), after.len());
         assert_eq!(original.modified().unwrap(), after.modified().unwrap());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn transcription_config_is_safe_and_changes_cache_identity() {
+        let config = TranscriptionConfig {
+            model: "tiny".into(),
+            language: "auto".into(),
+            device: "cpu".into(),
+            word_timestamps: true,
+            vad: true,
+        };
+        let first = transcription_cache_key("media", &config).unwrap();
+        let mut changed = config.clone();
+        changed.language = "id".into();
+        assert_ne!(first, transcription_cache_key("media", &changed).unwrap());
+        changed.model = "../escape".into();
+        assert!(transcription_cache_key("media", &changed).is_err());
     }
 }

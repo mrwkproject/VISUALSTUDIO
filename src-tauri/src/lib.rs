@@ -19,7 +19,28 @@ pub fn run() {
                 .app_cache_dir()
                 .map_err(|error| error.to_string())?;
             let cache = cache::AnalysisCache::new(root)?;
-            app.manage(jobs::JobManager::new(cache, app.handle().clone()));
+            let models = app
+                .path()
+                .app_data_dir()
+                .map_err(|error| error.to_string())?
+                .join("viso/models");
+            let development_engine = std::env::current_dir()
+                .map_err(|error| error.to_string())?
+                .join("engine");
+            let engine = if development_engine.join("viso_engine").is_dir() {
+                development_engine
+            } else {
+                app.path()
+                    .resource_dir()
+                    .map_err(|error| error.to_string())?
+                    .join("engine")
+            };
+            app.manage(jobs::JobManager::new(
+                cache,
+                app.handle().clone(),
+                models,
+                engine,
+            ));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -36,6 +57,10 @@ pub fn run() {
             commands::cancel_analysis_job,
             commands::analysis_snapshot,
             commands::clear_analysis_cache,
+            commands::enqueue_transcription,
+            commands::transcription_status,
+            commands::import_transcription_model,
+            commands::write_subtitle_atomic,
         ])
         .run(tauri::generate_context!())
         .expect("error while running VISO");

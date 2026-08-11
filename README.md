@@ -1,6 +1,6 @@
 # VISO AI Studio
 
-VISO AI Studio is a local-first desktop video editor built with Tauri 2, React, TypeScript, Zustand, Rust, SQLite, FFmpeg, and a modular Python foundation. V0.2 adds deterministic media intelligence without AI models or cloud services.
+VISO AI Studio is a local-first desktop video editor built with Tauri 2, React, TypeScript, Zustand, Rust, SQLite, FFmpeg, and a modular Python engine. V0.3 adds optional local Whisper-family transcription and timeline-aware subtitles without cloud services.
 
 ## Current capabilities
 
@@ -16,6 +16,9 @@ VISO AI Studio is a local-first desktop video editor built with Tauri 2, React, 
 - Cache-managed H.264 editing proxies with Auto/Original/Proxy preview modes
 - Persistent fingerprinted SQLite analysis cache
 - Vertical 1080×1920 and landscape 1920×1080 presets
+- Explicitly managed local faster-whisper models with English, Indonesian, and auto detection
+- Searchable/correctable source transcripts with word timing
+- Timeline captions, styles, preview, SRT/VTT/ASS, and capability-gated burn-in
 
 ## V0.1.1 temporal contract
 
@@ -37,6 +40,8 @@ Proxy eligibility is automatic for 4K, HEVC/H.265, AV1, or footage over 60 FPS, 
 - FFmpeg and FFprobe on `PATH` (`brew install ffmpeg` on macOS)
 
 No cloud service, API key, or network server is used.
+
+For transcription, install `engine[transcription]` into the selected local Python and explicitly import a CTranslate2 Whisper model from the Transcript panel. VISO never silently downloads weights. See [local transcription](docs/TRANSCRIPTION.md) and [subtitles](docs/SUBTITLES.md).
 
 ## Development
 
@@ -82,7 +87,7 @@ Source media is referenced and read, never modified or embedded. Project writes 
 
 Shortcuts are disabled while typing in editable controls.
 
-## Remaining V0.2 limitations
+## Remaining V0.3 limitations
 
 - One video track; no overlap, transition, or ripple editing
 - Inspector-based trimming instead of timeline edge handles
@@ -92,6 +97,7 @@ Shortcuts are disabled while typing in editable controls.
 - Analysis uses one conservative worker; per-job priority and parallel light-job lanes are future improvements
 - Scene sensitivity uses a fixed deterministic FFmpeg threshold
 - No cache size quota or automatic garbage collection yet
-- No transcription, subtitle, semantic, tracking, or AI features
+- Model download UI is intentionally absent; users import locally obtained models
+- Diarization, Whisper translation, semantic search, and advanced karaoke animation are future milestones
 
-See [architecture](docs/ARCHITECTURE.md), [media analysis](docs/MEDIA_ANALYSIS.md), [cache](docs/CACHE.md), [project format](docs/PROJECT_FORMAT.md), and [roadmap](docs/ROADMAP.md).
+See [architecture](docs/ARCHITECTURE.md), [media analysis](docs/MEDIA_ANALYSIS.md), [local transcription](docs/TRANSCRIPTION.md), [subtitles](docs/SUBTITLES.md), [cache](docs/CACHE.md), [project format](docs/PROJECT_FORMAT.md), and [roadmap](docs/ROADMAP.md).

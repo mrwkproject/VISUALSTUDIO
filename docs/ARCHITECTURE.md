@@ -34,3 +34,9 @@ The frontend has only open/save dialog permissions. Project reads/writes, existe
 The analysis queue produces poster JPEGs, deterministic FFmpeg scene metadata and midpoint thumbnails, bounded 100 Hz waveform peaks reduced to at most 2,000 samples, and WebView-compatible H.264/AAC proxies. Outputs are temporary until successful atomic promotion. Independent job failures do not mutate project or editor state.
 
 Preview chooses original/proxy according to user policy while retaining the same second-based mapping. RenderPlan reads only `MediaAsset.originalPath`; cache or proxy deletion cannot change export semantics.
+
+## V0.3 transcription and subtitles
+
+Rust extends the same `JobManager` with `TRANSCRIPTION`, owns model status/import, launches the modular Python engine, bounds subprocess output, and stores normalized words/segments in SQLite schema Version 2. The Python `TranscriptionBackend` abstraction currently has a local-only faster-whisper implementation with `local_files_only=True`. React receives typed commands/events and never constructs a process invocation.
+
+Pure TypeScript maps immutable source word timing into authoritative timeline timing and serializes UTF-8 SRT, VTT, and ASS. Zustand persists only authored corrections, cues, and styles, keeping them undoable and independent of cache lifetime. Preview uses CSS; burn-in writes ASS to a temporary file and Rust passes only its escaped path to FFmpeg. The completed MP4 is atomically promoted. RenderPlan media segments remain derived exclusively from `MediaAsset.originalPath`.

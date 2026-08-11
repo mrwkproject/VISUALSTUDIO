@@ -1,6 +1,6 @@
 [package]
 name = "viso-ai-studio"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local-first video editor"
 authors = ["VISO AI Studio"]
 edition = "2021"

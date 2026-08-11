@@ -1,4 +1,5 @@
 import type {
+  CaptionProjectData,
   MediaAsset,
   ProjectSettings,
   TimelineClip,
@@ -116,6 +117,63 @@ function parseClip(value: unknown, index: number): TimelineClip {
   };
 }
 
+function parseCaptions(value: unknown): CaptionProjectData {
+  const source = object(value, 'captions');
+  const styles = array(source.styles, 'captions.styles').map((value, index) => {
+    const style = object(value, `captions.styles[${index}]`);
+    if (!['Clean', 'Bold', 'Karaoke'].includes(String(style.name)))
+      throw new Error('Invalid caption style name');
+    if (!['left', 'center', 'right'].includes(String(style.alignment)))
+      throw new Error('Invalid caption alignment');
+    if (!['top', 'middle', 'bottom'].includes(String(style.position)))
+      throw new Error('Invalid caption position');
+    return {
+      id: string(style.id, 'caption style id'),
+      name: style.name as 'Clean' | 'Bold' | 'Karaoke',
+      fontFamily: string(style.fontFamily, 'caption font'),
+      fontSize: positive(style.fontSize, 'caption font size'),
+      fontWeight: positive(style.fontWeight, 'caption font weight'),
+      alignment: style.alignment as 'left' | 'center' | 'right',
+      position: style.position as 'top' | 'middle' | 'bottom',
+      textColor: string(style.textColor, 'caption color'),
+      outlineColor: string(style.outlineColor, 'caption outline'),
+      outlineWidth: finite(style.outlineWidth, 'caption outline width', 0),
+      backgroundColor:
+        style.backgroundColor === null
+          ? null
+          : string(style.backgroundColor, 'caption background'),
+      bottomMargin: finite(style.bottomMargin, 'caption margin', 0),
+    };
+  });
+  const cues = array(source.cues, 'captions.cues').map((value, index) => {
+    const cue = object(value, `captions.cues[${index}]`);
+    const timelineStart = finite(cue.timelineStart, 'caption start', 0);
+    const timelineEnd = finite(cue.timelineEnd, 'caption end', 0);
+    if (timelineEnd <= timelineStart)
+      throw new Error('Caption end must follow start');
+    return {
+      id: string(cue.id, 'caption id'),
+      sourceAssetId: string(cue.sourceAssetId, 'caption asset'),
+      sourceStart: finite(cue.sourceStart, 'caption source start', 0),
+      sourceEnd: finite(cue.sourceEnd, 'caption source end', 0),
+      timelineStart,
+      timelineEnd,
+      text: string(cue.text, 'caption text'),
+      styleId: string(cue.styleId, 'caption style'),
+    };
+  });
+  const edits = object(
+    source.transcriptEdits ?? {},
+    'captions.transcriptEdits',
+  );
+  return {
+    cues,
+    styles,
+    activeStyleId: string(source.activeStyleId, 'active caption style'),
+    transcriptEdits: edits as Record<string, Record<string, string>>,
+  };
+}
+
 export const createProject = (name = 'Untitled Project'): VisoProject => {
   const now = new Date().toISOString();
   return {
@@ -160,6 +218,9 @@ export function deserializeProject(raw: string): VisoProject {
     assets: array(source.assets, 'assets').map(parseAsset),
     tracks: array(source.tracks, 'tracks').map(parseTrack),
     timeline: array(source.timeline, 'timeline').map(parseClip),
+    ...(source.captions === undefined
+      ? {}
+      : { captions: parseCaptions(source.captions) }),
   };
   assertUnique(
     project.assets.map(({ id }) => id),

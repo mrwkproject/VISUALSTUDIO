@@ -41,6 +41,8 @@ pub struct RenderPlan {
     pub fps: f64,
     pub duration: f64,
     pub segments: Vec<RenderSegment>,
+    #[serde(default)]
+    pub subtitle_ass: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -105,10 +107,25 @@ pub fn validate_plan(plan: &RenderPlan) -> Result<(), String> {
     if (cursor - plan.duration).abs() > 1e-5 {
         return Err("Render plan duration does not match its segments".into());
     }
+    if plan
+        .subtitle_ass
+        .as_ref()
+        .is_some_and(|value| value.len() > 10 * 1024 * 1024)
+    {
+        return Err("Subtitle document exceeds safety limit".into());
+    }
     Ok(())
 }
 
-pub fn build_filter_graph(plan: &RenderPlan) -> String {
+fn escape_filter_path(path: &str) -> String {
+    path.replace('\\', "\\\\")
+        .replace(':', "\\:")
+        .replace('\'', "\\'")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+}
+
+pub fn build_filter_graph(plan: &RenderPlan, subtitle_path: Option<&Path>) -> String {
     let mut graph = String::new();
     let mut input_index = 0;
     for (segment_index, segment) in plan.segments.iter().enumerate() {
@@ -143,10 +160,18 @@ pub fn build_filter_graph(plan: &RenderPlan) -> String {
     for index in 0..plan.segments.len() {
         graph.push_str(&format!("[v{index}][a{index}]"));
     }
-    graph.push_str(&format!(
-        "concat=n={}:v=1:a=1[outv][outa]",
-        plan.segments.len()
-    ));
+    if let Some(path) = subtitle_path {
+        graph.push_str(&format!(
+            "concat=n={}:v=1:a=1[basev][outa];[basev]subtitles='{}'[outv]",
+            plan.segments.len(),
+            escape_filter_path(&path.to_string_lossy())
+        ));
+    } else {
+        graph.push_str(&format!(
+            "concat=n={}:v=1:a=1[outv][outa]",
+            plan.segments.len()
+        ));
+    }
     graph
 }
 
@@ -154,7 +179,7 @@ fn silence_filter(index: usize, duration: f64) -> String {
     format!("anullsrc=r=48000:cl=stereo,atrim=duration={duration},asetpts=PTS-STARTPTS[a{index}];")
 }
 
-pub fn build_ffmpeg_args(plan: &RenderPlan) -> Vec<String> {
+pub fn build_ffmpeg_args(plan: &RenderPlan, subtitle_path: Option<&Path>) -> Vec<String> {
     let mut args = vec!["-y".into()];
     for segment in &plan.segments {
         if let RenderSegment::Media {
@@ -176,7 +201,7 @@ pub fn build_ffmpeg_args(plan: &RenderPlan) -> Vec<String> {
     }
     args.extend([
         "-filter_complex".into(),
-        build_filter_graph(plan),
+        build_filter_graph(plan, subtitle_path),
         "-map".into(),
         "[outv]".into(),
         "-map".into(),
@@ -212,27 +237,31 @@ mod tests {
             fps: 30.0,
             duration,
             segments,
+            subtitle_ass: None,
         }
     }
 
     #[test]
     fn graph_contains_media_and_gap_sources() {
-        let graph = build_filter_graph(&plan(
-            vec![
-                RenderSegment::Media {
-                    timeline_start: 0.0,
-                    duration: 2.0,
-                    source_path: "/tmp/source.mp4".into(),
-                    source_in: 1.0,
-                    has_audio: true,
-                },
-                RenderSegment::Gap {
-                    timeline_start: 2.0,
-                    duration: 2.0,
-                },
-            ],
-            4.0,
-        ));
+        let graph = build_filter_graph(
+            &plan(
+                vec![
+                    RenderSegment::Media {
+                        timeline_start: 0.0,
+                        duration: 2.0,
+                        source_path: "/tmp/source.mp4".into(),
+                        source_in: 1.0,
+                        has_audio: true,
+                    },
+                    RenderSegment::Gap {
+                        timeline_start: 2.0,
+                        duration: 2.0,
+                    },
+                ],
+                4.0,
+            ),
+            None,
+        );
         assert!(graph.contains("[0:v]scale=1920:1080"));
         assert!(graph.contains("color=c=black:s=1920x1080:r=30:d=2"));
         assert!(graph.contains("concat=n=2:v=1:a=1"));
@@ -240,13 +269,16 @@ mod tests {
 
     #[test]
     fn arguments_use_machine_readable_progress() {
-        let args = build_ffmpeg_args(&plan(
-            vec![RenderSegment::Gap {
-                timeline_start: 0.0,
-                duration: 1.0,
-            }],
-            1.0,
-        ));
+        let args = build_ffmpeg_args(
+            &plan(
+                vec![RenderSegment::Gap {
+                    timeline_start: 0.0,
+                    duration: 1.0,
+                }],
+                1.0,
+            ),
+            None,
+        );
         assert!(args.windows(2).any(|pair| pair == ["-progress", "pipe:1"]));
         assert!(args.contains(&"libx264".to_string()));
         assert!(args.contains(&"aac".to_string()));
@@ -303,12 +335,15 @@ mod tests {
             6.0,
         );
         let rendered = Command::new("ffmpeg")
-            .args(build_ffmpeg_args(&RenderPlan {
-                output_path: output.to_string_lossy().into_owned(),
-                width: 64,
-                height: 64,
-                ..value
-            }))
+            .args(build_ffmpeg_args(
+                &RenderPlan {
+                    output_path: output.to_string_lossy().into_owned(),
+                    width: 64,
+                    height: 64,
+                    ..value
+                },
+                None,
+            ))
             .output()
             .expect("render timeline");
         assert!(
@@ -333,6 +368,70 @@ mod tests {
             .parse()
             .expect("duration number");
         assert!((seconds - 6.0).abs() < 0.15, "actual duration: {seconds}");
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn burn_in_uses_subtitle_file_without_interpolating_cue_text() {
+        let mut value = plan(
+            vec![RenderSegment::Gap {
+                timeline_start: 0.0,
+                duration: 1.0,
+            }],
+            1.0,
+        );
+        value.subtitle_ass = Some("Dialogue: malicious;[text]".into());
+        let args = build_ffmpeg_args(&value, Some(Path::new("/tmp/captions.ass")));
+        let graph = args
+            .windows(2)
+            .find(|pair| pair[0] == "-filter_complex")
+            .unwrap()[1]
+            .clone();
+        assert!(graph.contains("subtitles='/tmp/captions.ass'"));
+        assert!(!graph.contains("malicious"));
+    }
+
+    #[test]
+    fn ffmpeg_burns_tiny_ass_when_filter_is_available() {
+        let filters = match Command::new("ffmpeg").arg("-filters").output() {
+            Ok(value) => value,
+            Err(_) => return,
+        };
+        if !String::from_utf8_lossy(&filters.stdout)
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some("subtitles"))
+        {
+            eprintln!("Skipping burn-in smoke test: subtitles filter unavailable");
+            return;
+        }
+        let folder =
+            std::env::temp_dir().join(format!("viso-subtitle-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&folder).unwrap();
+        let ass = folder.join("captions.ass");
+        let output = folder.join("burned.mp4");
+        fs::write(&ass, "[Script Info]\nScriptType: v4.00+\nPlayResX: 64\nPlayResY: 64\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: clean,Arial,12,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,5,5,5,1\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:00.00,0:00:00.80,clean,,0,0,0,,Halo 世界\n").unwrap();
+        let value = RenderPlan {
+            output_path: output.to_string_lossy().into_owned(),
+            width: 64,
+            height: 64,
+            fps: 24.0,
+            duration: 1.0,
+            segments: vec![RenderSegment::Gap {
+                timeline_start: 0.0,
+                duration: 1.0,
+            }],
+            subtitle_ass: Some(String::new()),
+        };
+        let rendered = Command::new("ffmpeg")
+            .args(build_ffmpeg_args(&value, Some(&ass)))
+            .output()
+            .unwrap();
+        assert!(
+            rendered.status.success(),
+            "{}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+        assert!(fs::metadata(&output).is_ok_and(|metadata| metadata.len() > 0));
         let _ = fs::remove_dir_all(folder);
     }
 }

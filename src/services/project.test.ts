@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createProject, deserializeProject, serializeProject } from './project';
+import { CAPTION_STYLES } from './subtitles';
 
 const validProject = () => {
   const project = createProject('Test');
@@ -38,6 +39,31 @@ describe('project format', () => {
       version: 1,
       name: 'Test',
     });
+  });
+  it('opens legacy Version 1 projects without captions and persists optional caption edits', () => {
+    const legacy = validProject();
+    expect(deserializeProject(JSON.stringify(legacy)).captions).toBeUndefined();
+    legacy.captions = {
+      styles: CAPTION_STYLES,
+      activeStyleId: 'clean',
+      transcriptEdits: { asset: { '0': 'Halo' } },
+      cues: [
+        {
+          id: 'cue',
+          sourceAssetId: 'asset',
+          sourceStart: 0,
+          sourceEnd: 1,
+          timelineStart: 0,
+          timelineEnd: 1,
+          text: 'Halo',
+          styleId: 'clean',
+        },
+      ],
+    };
+    expect(
+      deserializeProject(serializeProject(legacy)).captions?.transcriptEdits
+        .asset['0'],
+    ).toBe('Halo');
   });
 
   it.each([

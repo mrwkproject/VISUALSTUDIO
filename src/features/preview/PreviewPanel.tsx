@@ -22,6 +22,12 @@ export function PreviewPanel() {
   const sourcePreviewTime = useEditorStore((state) => state.sourcePreviewTime);
   const snapshots = useAnalysisStore((state) => state.snapshots);
   const proxyMode = useAnalysisStore((state) => state.proxyMode);
+  const activeCaption = project.captions?.cues.find(
+    (cue) => playhead >= cue.timelineStart && playhead < cue.timelineEnd,
+  );
+  const captionStyle = project.captions?.styles.find(
+    (style) => style.id === activeCaption?.styleId,
+  );
 
   const timelineMode = clipId !== null;
   const clipAtPlayhead = timelineMode
@@ -81,7 +87,7 @@ export function PreviewPanel() {
 
   return (
     <section className="flex min-w-0 flex-col bg-[#080a0e]">
-      <div className="flex flex-1 items-center justify-center overflow-hidden p-4">
+      <div className="relative flex flex-1 items-center justify-center overflow-hidden p-4">
         {asset && !asset.missing && clipAtPlayhead ? (
           <video
             ref={videoRef}
@@ -131,6 +137,26 @@ export function PreviewPanel() {
               : asset?.missing
                 ? 'Source media is missing'
                 : 'Select media or a timeline clip to preview'}
+          </div>
+        )}
+        {timelineMode && activeCaption && (
+          <div
+            className={`pointer-events-none absolute left-[10%] right-[10%] flex justify-center text-center ${captionStyle?.position === 'top' ? 'top-[10%]' : captionStyle?.position === 'middle' ? 'top-1/2 -translate-y-1/2' : 'bottom-[12%]'}`}
+          >
+            <span
+              className="max-w-full rounded px-2 py-1"
+              style={{
+                color: captionStyle?.textColor ?? '#FFFFFF',
+                backgroundColor: captionStyle?.backgroundColor ?? 'transparent',
+                fontFamily: captionStyle?.fontFamily ?? 'Arial',
+                fontSize: `${Math.max(16, (captionStyle?.fontSize ?? 44) * 0.55)}px`,
+                fontWeight: captionStyle?.fontWeight ?? 600,
+                WebkitTextStroke: `${captionStyle?.outlineWidth ?? 2}px ${captionStyle?.outlineColor ?? '#000000'}`,
+                paintOrder: 'stroke fill',
+              }}
+            >
+              {activeCaption.text}
+            </span>
           </div>
         )}
       </div>

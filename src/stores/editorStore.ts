@@ -8,8 +8,13 @@ import {
   trimClip,
   addSourceRangeToTimeline,
 } from '../services/timeline';
-import type { MediaAsset, VisoProject } from '../types/project';
+import type { MediaAsset, SubtitleCue, VisoProject } from '../types/project';
 import { resolveAssetIdentity } from '../services/media';
+import {
+  CAPTION_STYLES,
+  mergeSubtitleCues,
+  splitSubtitleCue,
+} from '../services/subtitles';
 
 type Snapshot = { project: VisoProject };
 
@@ -18,6 +23,7 @@ interface EditorState {
   projectPath: string | null;
   selectedAssetId: string | null;
   selectedClipId: string | null;
+  selectedCaptionId: string | null;
   playhead: number;
   sourcePreviewTime: number;
   zoom: number;
@@ -30,6 +36,7 @@ interface EditorState {
   setError: (error: string | null) => void;
   selectAsset: (id: string | null) => void;
   selectClip: (id: string | null) => void;
+  selectCaption: (id: string | null) => void;
   setPlayhead: (time: number) => void;
   setSourcePreviewTime: (time: number) => void;
   setZoom: (zoom: number) => void;
@@ -48,6 +55,16 @@ interface EditorState {
   redo: () => void;
   newProject: () => void;
   updateSettings: (width: number, height: number) => void;
+  replaceCaptions: (cues: SubtitleCue[]) => void;
+  updateCaption: (id: string, update: Partial<SubtitleCue>) => void;
+  deleteCaption: (id: string) => void;
+  splitCaption: (id: string, at: number) => void;
+  mergeCaptionNext: (id: string) => void;
+  editTranscript: (
+    assetId: string,
+    segmentIndex: number,
+    text: string | null,
+  ) => void;
 }
 
 const clone = (project: VisoProject): VisoProject => structuredClone(project);
@@ -67,6 +84,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   projectPath: null,
   selectedAssetId: null,
   selectedClipId: null,
+  selectedCaptionId: null,
   playhead: 0,
   sourcePreviewTime: 0,
   zoom: 12,
@@ -82,6 +100,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       future: [],
       dirty: false,
       selectedClipId: null,
+      selectedCaptionId: null,
       selectedAssetId: null,
       playhead: 0,
       sourcePreviewTime: 0,
@@ -90,8 +109,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setProjectPath: (projectPath) => set({ projectPath, dirty: false }),
   setError: (error) => set({ error }),
   selectAsset: (selectedAssetId) =>
-    set({ selectedAssetId, selectedClipId: null }),
-  selectClip: (selectedClipId) => set({ selectedClipId }),
+    set({ selectedAssetId, selectedClipId: null, selectedCaptionId: null }),
+  selectClip: (selectedClipId) =>
+    set({ selectedClipId, selectedCaptionId: null }),
+  selectCaption: (selectedCaptionId) =>
+    set({ selectedCaptionId, selectedClipId: null }),
   setPlayhead: (playhead) =>
     set({ playhead: Number.isFinite(playhead) ? Math.max(0, playhead) : 0 }),
   setSourcePreviewTime: (sourcePreviewTime) =>
@@ -226,4 +248,115 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         settings: { ...state.project.settings, width, height },
       }),
     ),
+  replaceCaptions: (cues) =>
+    set((state) =>
+      committed(state, {
+        ...state.project,
+        captions: {
+          cues,
+          styles:
+            state.project.captions?.styles ?? structuredClone(CAPTION_STYLES),
+          activeStyleId: state.project.captions?.activeStyleId ?? 'clean',
+          transcriptEdits: state.project.captions?.transcriptEdits ?? {},
+        },
+      }),
+    ),
+  updateCaption: (id, update) =>
+    set((state) => {
+      if (!state.project.captions) return {};
+      const cues = state.project.captions.cues.map((cue) =>
+        cue.id === id ? { ...cue, ...update } : cue,
+      );
+      return committed(state, {
+        ...state.project,
+        captions: { ...state.project.captions, cues },
+      });
+    }),
+  deleteCaption: (id) =>
+    set((state) =>
+      state.project.captions
+        ? {
+            ...committed(state, {
+              ...state.project,
+              captions: {
+                ...state.project.captions,
+                cues: state.project.captions.cues.filter(
+                  (cue) => cue.id !== id,
+                ),
+              },
+            }),
+            selectedCaptionId: null,
+          }
+        : {},
+    ),
+  splitCaption: (id, at) =>
+    set((state) => {
+      if (!state.project.captions) return {};
+      const cue = state.project.captions.cues.find((item) => item.id === id);
+      if (!cue) return {};
+      try {
+        const parts = splitSubtitleCue(cue, at);
+        const cues = state.project.captions.cues.flatMap((item) =>
+          item.id === id ? parts : [item],
+        );
+        return {
+          ...committed(state, {
+            ...state.project,
+            captions: { ...state.project.captions, cues },
+          }),
+          selectedCaptionId: parts[1].id,
+        };
+      } catch (error) {
+        return { error: message(error) };
+      }
+    }),
+  mergeCaptionNext: (id) =>
+    set((state) => {
+      if (!state.project.captions) return {};
+      const ordered = [...state.project.captions.cues].sort(
+        (left, right) => left.timelineStart - right.timelineStart,
+      );
+      const index = ordered.findIndex((cue) => cue.id === id);
+      if (index < 0 || !ordered[index + 1])
+        return { error: 'No following caption to merge' };
+      try {
+        const merged = mergeSubtitleCues(ordered[index], ordered[index + 1]);
+        const removed = new Set([ordered[index].id, ordered[index + 1].id]);
+        const cues = [
+          ...state.project.captions.cues.filter((cue) => !removed.has(cue.id)),
+          merged,
+        ].sort((left, right) => left.timelineStart - right.timelineStart);
+        return {
+          ...committed(state, {
+            ...state.project,
+            captions: { ...state.project.captions, cues },
+          }),
+          selectedCaptionId: merged.id,
+        };
+      } catch (error) {
+        return { error: message(error) };
+      }
+    }),
+  editTranscript: (assetId, segmentIndex, text) =>
+    set((state) => {
+      const captions = state.project.captions ?? {
+        cues: [],
+        styles: structuredClone(CAPTION_STYLES),
+        activeStyleId: 'clean',
+        transcriptEdits: {},
+      };
+      const assetEdits = { ...(captions.transcriptEdits[assetId] ?? {}) };
+      if (text === null) delete assetEdits[String(segmentIndex)];
+      else assetEdits[String(segmentIndex)] = text;
+      return committed(state, {
+        ...state.project,
+        captions: {
+          ...captions,
+          transcriptEdits: {
+            ...captions.transcriptEdits,
+            [assetId]: assetEdits,
+          },
+        },
+      });
+    }),
 }));

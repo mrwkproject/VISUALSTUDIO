@@ -1,16 +1,41 @@
 import { open } from '@tauri-apps/plugin-dialog';
-import { AlertTriangle, FileVideo, Plus } from 'lucide-react';
-import { useState } from 'react';
+import {
+  AlertTriangle,
+  FileVideo,
+  Plus,
+  RotateCcw,
+  Search,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { analysisRequest } from '../../services/analysis';
 import { native } from '../../services/native';
 import { useAnalysisStore } from '../../stores/analysisStore';
 import { useEditorStore } from '../../stores/editorStore';
-import type { MediaAsset } from '../../types/project';
+import type {
+  MediaAsset,
+  TranscriptionBackendStatus,
+  TranscriptionConfig,
+} from '../../types/project';
 import { createId } from '../../utils/id';
 import { formatTime } from '../../utils/time';
+import {
+  applyTranscriptEdits,
+  mapWordsToTimeline,
+} from '../../services/subtitles';
 
 export function MediaPanel() {
-  const [tab, setTab] = useState<'media' | 'scenes'>('media');
+  const [tab, setTab] = useState<'media' | 'scenes' | 'transcript'>('media');
+  const [search, setSearch] = useState('');
+  const [backend, setBackend] = useState<TranscriptionBackendStatus | null>(
+    null,
+  );
+  const [config, setConfig] = useState<TranscriptionConfig>({
+    model: 'tiny',
+    language: 'auto',
+    device: 'auto',
+    wordTimestamps: true,
+    vad: true,
+  });
   const assets = useEditorStore((state) => state.project.assets);
   const selected = useEditorStore((state) => state.selectedAssetId);
   const select = useEditorStore((state) => state.selectAsset);
@@ -23,6 +48,27 @@ export function MediaPanel() {
   const jobs = useAnalysisStore((state) => state.jobs);
   const refresh = useAnalysisStore((state) => state.refresh);
   const snapshot = selected ? snapshots[selected] : undefined;
+  const project = useEditorStore((state) => state.project);
+  const replaceCaptions = useEditorStore((state) => state.replaceCaptions);
+  const editTranscript = useEditorStore((state) => state.editTranscript);
+  const edits = selected
+    ? (project.captions?.transcriptEdits[selected] ?? {})
+    : {};
+  const selectedAsset = assets.find((asset) => asset.id === selected);
+  const transcriptionJob = Object.values(jobs).find(
+    (job) =>
+      job.assetId === selected &&
+      job.jobType === 'TRANSCRIPTION' &&
+      ['queued', 'running'].includes(job.state),
+  );
+
+  useEffect(() => {
+    if (tab === 'transcript')
+      void native
+        .transcriptionStatus()
+        .then(setBackend)
+        .catch((error) => setError(String(error)));
+  }, [setError, tab]);
 
   async function importMedia() {
     try {
@@ -56,10 +102,21 @@ export function MediaPanel() {
     }
   }
 
+  async function importModel() {
+    try {
+      const directory = await open({ directory: true, multiple: false });
+      if (!directory || Array.isArray(directory)) return;
+      await native.importTranscriptionModel(config.model, directory);
+      setBackend(await native.transcriptionStatus());
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   return (
     <aside className="flex min-w-0 flex-col border-r border-line bg-panel">
       <div className="flex h-11 items-center border-b border-line px-2">
-        {(['media', 'scenes'] as const).map((value) => (
+        {(['media', 'scenes', 'transcript'] as const).map((value) => (
           <button
             key={value}
             onClick={() => setTab(value)}
@@ -155,6 +212,188 @@ export function MediaPanel() {
               Select analyzed media to view scenes
             </div>
           ))}
+        {tab === 'transcript' && (
+          <div className="space-y-3">
+            {!selectedAsset ? (
+              <div className="p-5 text-center text-xs text-slate-500">
+                Select media to view its transcript
+              </div>
+            ) : (
+              <>
+                <div className="rounded border border-line bg-black/20 p-2 text-[10px] text-slate-400">
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={config.model}
+                      onChange={(event) =>
+                        setConfig({
+                          ...config,
+                          model: event.target
+                            .value as TranscriptionConfig['model'],
+                        })
+                      }
+                      className="rounded bg-black/40 p-1"
+                    >
+                      <option>tiny</option>
+                      <option>base</option>
+                      <option>small</option>
+                      <option>medium</option>
+                    </select>
+                    <select
+                      value={config.language}
+                      onChange={(event) =>
+                        setConfig({
+                          ...config,
+                          language: event.target
+                            .value as TranscriptionConfig['language'],
+                        })
+                      }
+                      className="rounded bg-black/40 p-1"
+                    >
+                      <option value="auto">Auto language</option>
+                      <option value="id">Indonesian</option>
+                      <option value="en">English</option>
+                    </select>
+                  </div>
+                  <div className="mt-2 break-all">
+                    Model:{' '}
+                    {backend?.models.find((model) => model.id === config.model)
+                      ?.state ?? 'checking'}
+                  </div>
+                  <div className="mt-1 break-all text-slate-600">
+                    Storage: {backend?.modelsDirectory}
+                  </div>
+                  {backend?.models.find((model) => model.id === config.model)
+                    ?.state !== 'installed' && (
+                    <button
+                      onClick={() => void importModel()}
+                      className="mt-2 w-full rounded bg-white/10 py-1"
+                    >
+                      Import local model directory…
+                    </button>
+                  )}
+                  {!backend?.available && (
+                    <div className="mt-1 text-amber-300">
+                      {backend?.message}
+                    </div>
+                  )}
+                  <button
+                    disabled={
+                      Boolean(transcriptionJob) || !selectedAsset.audioCodec
+                    }
+                    onClick={() =>
+                      void native
+                        .enqueueTranscription({
+                          assetId: selectedAsset.id,
+                          sourcePath: selectedAsset.originalPath,
+                          duration: selectedAsset.duration,
+                          hasAudio: Boolean(selectedAsset.audioCodec),
+                          config,
+                        })
+                        .catch((error) => setError(String(error)))
+                    }
+                    className="mt-2 w-full rounded bg-accent py-2 font-semibold disabled:opacity-40"
+                  >
+                    {!selectedAsset.audioCodec
+                      ? 'No audio · not applicable'
+                      : transcriptionJob
+                        ? `${transcriptionJob.phase ?? 'Transcribing'} ${Math.round(transcriptionJob.progress * 100)}%`
+                        : snapshot?.transcript
+                          ? 'Retranscribe'
+                          : 'Transcribe locally'}
+                  </button>
+                  {transcriptionJob && (
+                    <button
+                      onClick={() =>
+                        void native.cancelAnalysisJob(transcriptionJob.id)
+                      }
+                      className="mt-1 w-full rounded bg-white/10 py-1"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+                {snapshot?.transcript && (
+                  <>
+                    <label className="flex items-center gap-2 rounded border border-line px-2">
+                      <Search size={12} />
+                      <input
+                        value={search}
+                        onChange={(event) => setSearch(event.target.value)}
+                        placeholder="Search transcript"
+                        className="min-w-0 flex-1 bg-transparent py-2 text-xs outline-none"
+                      />
+                    </label>
+                    <button
+                      onClick={() =>
+                        replaceCaptions([
+                          ...(project.captions?.cues.filter(
+                            (cue) => cue.sourceAssetId !== selectedAsset.id,
+                          ) ?? []),
+                          ...mapWordsToTimeline(
+                            selectedAsset.id,
+                            project.timeline,
+                            applyTranscriptEdits(
+                              snapshot.transcript!.words,
+                              snapshot.transcript!.segments,
+                              edits,
+                            ),
+                            project.captions?.activeStyleId ?? 'clean',
+                          ),
+                        ])
+                      }
+                      className="w-full rounded bg-white/10 py-2 text-xs"
+                    >
+                      Generate timeline captions
+                    </button>
+                    {snapshot.transcript.segments
+                      .filter((segment) =>
+                        (edits[String(segment.index)] ?? segment.text)
+                          .toLocaleLowerCase()
+                          .includes(search.trim().toLocaleLowerCase()),
+                      )
+                      .map((segment) => (
+                        <div
+                          key={segment.index}
+                          className="rounded border border-line bg-black/20 p-2"
+                        >
+                          <button
+                            onClick={() => setSourceTime(segment.start)}
+                            className="text-[10px] text-violet-300"
+                          >
+                            {formatTime(segment.start)}
+                          </button>
+                          <textarea
+                            value={edits[String(segment.index)] ?? segment.text}
+                            onChange={(event) =>
+                              editTranscript(
+                                selectedAsset.id,
+                                segment.index,
+                                event.target.value,
+                              )
+                            }
+                            className="mt-1 w-full resize-none bg-transparent text-xs outline-none"
+                          />
+                          <button
+                            onClick={() =>
+                              editTranscript(
+                                selectedAsset.id,
+                                segment.index,
+                                null,
+                              )
+                            }
+                            title="Restore recognized text"
+                            className="text-slate-500"
+                          >
+                            <RotateCcw size={11} />
+                          </button>
+                        </div>
+                      ))}
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
       {selected && tab === 'media' && (
         <button

@@ -8,3 +8,4 @@ description = "Local media and future AI engine for VISO AI Studio"
 requires-python = ">=3.9"
 [project.optional-dependencies]
 test = ["pytest>=7"]
+transcription = ["faster-whisper>=1.1,<2"]

@@ -37,6 +37,43 @@ export interface TimelineClip {
   trackId: string;
 }
 
+export interface CaptionWord {
+  text: string;
+  start: number;
+  end: number;
+}
+export interface SubtitleCue {
+  id: string;
+  sourceAssetId: string;
+  sourceStart: number;
+  sourceEnd: number;
+  timelineStart: number;
+  timelineEnd: number;
+  text: string;
+  words?: CaptionWord[];
+  styleId: string;
+}
+export interface CaptionStyle {
+  id: string;
+  name: 'Clean' | 'Bold' | 'Karaoke';
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: number;
+  alignment: 'left' | 'center' | 'right';
+  position: 'top' | 'middle' | 'bottom';
+  textColor: string;
+  outlineColor: string;
+  outlineWidth: number;
+  backgroundColor: string | null;
+  bottomMargin: number;
+}
+export interface CaptionProjectData {
+  cues: SubtitleCue[];
+  styles: CaptionStyle[];
+  activeStyleId: string;
+  transcriptEdits: Record<string, Record<string, string>>;
+}
+
 export interface VisoProject {
   version: 1;
   projectId: string;
@@ -47,6 +84,7 @@ export interface VisoProject {
   assets: MediaAsset[];
   tracks: Track[];
   timeline: TimelineClip[];
+  captions?: CaptionProjectData;
 }
 
 export interface ToolStatus {
@@ -54,6 +92,7 @@ export interface ToolStatus {
   ffprobe: boolean;
   ffmpegPath?: string;
   ffprobePath?: string;
+  subtitles: boolean;
 }
 
 export interface ProbeResult {
@@ -90,6 +129,7 @@ export interface RenderPlan {
   fps: number;
   duration: number;
   segments: RenderSegment[];
+  subtitleAss?: string | null;
 }
 
 export type RenderPhase = 'preparing' | 'rendering' | 'finalizing';
@@ -102,7 +142,12 @@ export interface RenderProgress {
 }
 
 export type AnalysisJobType =
-  'THUMBNAIL' | 'SCENE_DETECTION' | 'SCENE_THUMBNAILS' | 'WAVEFORM' | 'PROXY';
+  | 'THUMBNAIL'
+  | 'SCENE_DETECTION'
+  | 'SCENE_THUMBNAILS'
+  | 'WAVEFORM'
+  | 'PROXY'
+  | 'TRANSCRIPTION';
 export type AnalysisJobState =
   'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 export interface AnalysisJob {
@@ -113,6 +158,9 @@ export interface AnalysisJob {
   state: AnalysisJobState;
   progress: number;
   error: string | null;
+  phase?: string | null;
+  processedSeconds?: number | null;
+  totalSeconds?: number | null;
 }
 export interface Scene {
   index: number;
@@ -131,6 +179,57 @@ export interface AnalysisSnapshot {
   scenes: Scene[];
   waveform: WaveformData | null;
   proxyPath: string | null;
+  transcript?: TranscriptResult | null;
+}
+
+export interface TranscriptWord {
+  index: number;
+  segmentIndex: number;
+  start: number;
+  end: number;
+  text: string;
+  probability: number | null;
+}
+export interface TranscriptSegment {
+  index: number;
+  start: number;
+  end: number;
+  text: string;
+}
+export interface TranscriptResult {
+  runId: string;
+  language: string;
+  duration: number;
+  engine: string;
+  engineVersion: string;
+  model: string;
+  segments: TranscriptSegment[];
+  words: TranscriptWord[];
+}
+export interface TranscriptionConfig {
+  model: 'tiny' | 'base' | 'small' | 'medium';
+  language: 'auto' | 'en' | 'id';
+  device: 'auto' | 'cpu';
+  wordTimestamps: true;
+  vad: boolean;
+}
+export interface TranscriptionRequest {
+  assetId: string;
+  sourcePath: string;
+  duration: number;
+  hasAudio: boolean;
+  config: TranscriptionConfig;
+}
+export interface TranscriptionBackendStatus {
+  available: boolean;
+  pythonPath: string | null;
+  modelsDirectory: string;
+  models: Array<{
+    id: TranscriptionConfig['model'];
+    state: 'not-installed' | 'installed' | 'invalid';
+    path: string | null;
+  }>;
+  message: string | null;
 }
 export interface AnalysisRequest {
   assetId: string;
